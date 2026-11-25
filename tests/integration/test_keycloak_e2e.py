@@ -52,8 +52,12 @@ def test_T_P2_43_production_realms_import_without_direct_grants(keycloak_url: st
     for realm in ("platform", "customers"):
         response = httpx.post(
             f"{keycloak_url}/realms/{realm}/protocol/openid-connect/token",
-            data={"grant_type": "password", "client_id": "appointments-cli", "username": "x",
-                  "password": "y"},
+            data={
+                "grant_type": "password",
+                "client_id": "appointments-cli",
+                "username": "x",
+                "password": "y",
+            },
         )
         assert response.status_code in (400, 401), response.text  # never a token
 
@@ -70,9 +74,7 @@ async def test_T_P2_43_real_keycloak_token_is_accepted_end_to_end(
     ((alias, membership),) = claims["organization"].items()
     assert alias == "acme-clinic"
 
-    company = await factories.create_company(
-        db_connection, idp_organization_id=membership["id"]
-    )
+    company = await factories.create_company(db_connection, idp_organization_id=membership["id"])
     await factories.create_company_user(
         db_connection, company, ("company_admin",), idp_subject=claims["sub"], status="invited"
     )

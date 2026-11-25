@@ -14,17 +14,38 @@ from appointments.db.tenancy import Actor
 APP_API_PASSWORD = "app-api-test-only"  # throwaway test container
 
 
-@pytest.fixture(scope="session")
-async def app_api_engine(database_url: str) -> AsyncIterator[AsyncEngine]:
-    """Provisioning as DEPLOYMENT.md 7.2 describes it: the API role gets LOGIN."""
+async def _login_engine(database_url: str, role: str) -> AsyncEngine:
+    """Provisioning as DEPLOYMENT.md 7.2 describes it: the role gets LOGIN."""
     admin = create_async_engine(database_url, isolation_level="AUTOCOMMIT", poolclass=NullPool)
     async with admin.connect() as conn:
-        await conn.execute(text(f"ALTER ROLE app_api LOGIN PASSWORD '{APP_API_PASSWORD}'"))
+        await conn.execute(text(f"ALTER ROLE {role} LOGIN PASSWORD '{APP_API_PASSWORD}'"))
     await admin.dispose()
-    url = make_url(database_url).set(username="app_api", password=APP_API_PASSWORD)
-    engine = create_async_engine(url, poolclass=NullPool)
+    url = make_url(database_url).set(username=role, password=APP_API_PASSWORD)
+    return create_async_engine(url, poolclass=NullPool)
+
+
+@pytest.fixture(scope="session")
+async def app_api_engine(database_url: str) -> AsyncIterator[AsyncEngine]:
+    engine = await _login_engine(database_url, "app_api")
     yield engine
     await engine.dispose()
+
+
+@pytest.fixture(scope="session")
+async def app_platform_engine(database_url: str) -> AsyncIterator[AsyncEngine]:
+    engine = await _login_engine(database_url, "app_platform")
+    yield engine
+    await engine.dispose()
+
+
+async def test_T_P2_32_platform_transaction_runs_as_app_platform(
+    app_api_engine: AsyncEngine, app_platform_engine: AsyncEngine
+) -> None:
+    async with EngineDatabase(app_api_engine, app_platform_engine).platform() as conn:
+        assert await conn.scalar(text("SELECT current_user")) == "app_platform"
+        assert (
+            await conn.scalar(text("SELECT has_table_privilege('appointments', 'SELECT')")) is False
+        )
 
 
 async def test_T_P2_03_tenant_transaction_runs_as_app_api_with_company_and_actor(

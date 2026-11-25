@@ -1,0 +1,26 @@
+# Local development stack (DEPLOYMENT.md 3.3). The API runs on the host:
+#   uv run uvicorn appointments.main:app --reload
+# Keycloak joins in Phase 2, Langfuse and mailpit in Phase 9.
+name: appointments-dev
+
+services:
+  postgres:
+    image: postgres:16.10-alpine@sha256:029660641a0cfc575b14f336ba448fb8a75fd595d42e1fa316b9fb4378742297
+    environment:
+      POSTGRES_DB: appointments
+      POSTGRES_USER: appointments
+      # Local-only development credential; real secrets live in deploy/secrets/*.sops.yaml.
+      POSTGRES_PASSWORD: appointments
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U appointments -d appointments"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  postgres-data:

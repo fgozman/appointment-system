@@ -103,3 +103,15 @@ def test_T_P0_06_sensitive_extra_fields_are_redacted(
     assert line["headers"] == {"Authorization": "[redacted]", "accept": "json"}
     assert line["api_key"] == "[redacted]"
     assert line.get("request_id") is None
+
+
+def test_T_P0_06_uvicorn_color_message_dropped(
+    settings: Settings, capsys: pytest.CaptureFixture[str]
+) -> None:
+    create_app(settings)
+    logging.getLogger("uvicorn.error").info(
+        "Started", extra={"color_message": "Started \x1b[36m1\x1b[0m"}
+    )
+    (line,) = [line for line in log_lines(capsys) if line["message"] == "Started"]
+    assert "color_message" not in line
+    assert line["logger"] == "uvicorn.error"

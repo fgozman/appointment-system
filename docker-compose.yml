@@ -1,0 +1,3 @@
+# Entry point for `docker compose up -d postgres`; the definitions live in deploy/compose/.
+include:
+  - deploy/compose/compose.dev.yml

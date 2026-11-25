@@ -26,7 +26,11 @@ SENSITIVE_KEYS = frozenset(
         "client_secret",
     }
 )
-_STANDARD_ATTRS = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
+_STANDARD_ATTRS = frozenset(vars(logging.makeLogRecord({}))) | {
+    "message",
+    "asctime",
+    "color_message",  # uvicorn: ANSI duplicate of the message
+}
 
 
 def redact(value: Any) -> Any:

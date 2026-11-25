@@ -48,7 +48,7 @@ docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse
 
 Key environment variables: `DATABASE_URL`, `OIDC_PLATFORM_ISSUER`, `OIDC_CUSTOMERS_ISSUER`, `OIDC_AUDIENCE` (`appointments-api`),
 `OIDC_ALLOWED_ALGS` (`RS256,ES256`), `OIDC_PLATFORM_CLIENTS` (`platform-console,appointments-cli`), `OIDC_CUSTOMERS_CLIENTS` (`admin-console,appointments-cli`), `KEYCLOAK_ADMIN_URL`, `KEYCLOAK_ADMIN_CLIENT_ID`, `KEYCLOAK_ADMIN_CLIENT_SECRET`,
-`APP_ENV` (`local`), `LOG_LEVEL` (`INFO`), `SHUTDOWN_DRAIN_SECONDS` (`10`, `/ready` answers 503 this long after SIGTERM).
+`PLATFORM_DATABASE_URL` (`app_platform` connection; unset → `DATABASE_URL`, local only), `API_KEY_RATE_LIMIT_PER_MINUTE` (`600`), `PUBLISHABLE_KEY_RATE_LIMIT_PER_MINUTE` (`60`), `APP_ENV` (`local`), `LOG_LEVEL` (`INFO`), `SHUTDOWN_DRAIN_SECONDS` (`10`, `/ready` answers 503 this long after SIGTERM).
 
 When you add a command or an environment variable, add it here and to `README.md`.
 

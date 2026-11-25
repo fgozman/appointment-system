@@ -45,9 +45,15 @@ docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse
 | `OIDC_ALLOWED_ALGS` | `RS256,ES256` | Accepted token algorithms; asymmetric only (`none`/`HS*` refused at startup) |
 | `OIDC_PLATFORM_CLIENTS` | `platform-console,appointments-cli` | Accepted `azp` values in the platform realm |
 | `OIDC_CUSTOMERS_CLIENTS` | `admin-console,appointments-cli` | Accepted `azp` values in the customers realm |
+| `PLATFORM_DATABASE_URL` | `DATABASE_URL` | Connection as `app_platform` for `/v1/platform/*` (set it outside `local`) |
+| `KEYCLOAK_ADMIN_URL` | `http://localhost:8080` | Keycloak base URL for the admin API (private network) |
+| `KEYCLOAK_ADMIN_CLIENT_ID` | `appointments-admin` | Service-account client in both realms |
+| `KEYCLOAK_ADMIN_CLIENT_SECRET` | — | Its secret (SOPS); realm names come from the issuers |
+| `API_KEY_RATE_LIMIT_PER_MINUTE` | `600` | Requests per minute per secret key (per API process) |
+| `PUBLISHABLE_KEY_RATE_LIMIT_PER_MINUTE` | `60` | Requests per minute per publishable key (per API process) |
 
 Signing keys are fetched from `<issuer>/protocol/openid-connect/certs` and cached for 10 minutes.
-Further variables (Keycloak admin, Twilio, Brevo, models, Langfuse) arrive with later phases; see DEPLOYMENT.md 6.1.
+Further variables (Twilio, Brevo, models, Langfuse) arrive with later phases; see DEPLOYMENT.md 6.1.
 
 ## Operations endpoints
 
@@ -64,13 +70,24 @@ Further variables (Keycloak admin, Twilio, Brevo, models, Langfuse) arrive with 
 in `deploy/keycloak/` (`platform-realm.json`, `customers-realm.json`, and `test-realm.json` for local
 and CI use only); `tests/deploy/test_realm_lint.py` lints them.
 
+## Admin CLI
+
+```bash
+uv run appointments bootstrap-platform-admin --email ops@example.eu               # first platform admin (no-op if one exists)
+uv run appointments bootstrap-platform-admin --email ops2@example.eu --additional  # break-glass second admin
+```
+
+Needs `KEYCLOAK_ADMIN_URL`, `KEYCLOAK_ADMIN_CLIENT_SECRET` and the issuers; not the database. The new admin gets
+*update password* and *configure OTP* as required actions by email.
+
 ## Database
 
 Migrations create the full schema (SPEC 11), row-level security and the roles `app_api`,
 `app_jobs` (BYPASSRLS), `app_platform` and `app_readonly` as `NOLOGIN` (DEPLOYMENT.md 7.2).
 Provisioning grants `LOGIN` and passwords outside git, e.g. `ALTER ROLE app_api LOGIN PASSWORD '…'`.
 The API must connect as `app_api` (not the owner) for row-level security to apply.
-Migration `0005` adds `SECURITY DEFINER` auth lookups (executable only by `app_api`) and `idempotency_keys`.
+Migration `0005` adds `SECURITY DEFINER` auth lookups (executable only by `app_api`) and `idempotency_keys`;
+`0006` lets the key lookup return `last_used_at` (updated at most once a minute).
 
 ## Container image
 

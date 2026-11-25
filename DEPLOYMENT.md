@@ -42,7 +42,7 @@
 | Hosting model | EU cloud provider with VMs, private network, managed load balancer, managed PostgreSQL 16 and S3-compatible object storage (examples: Hetzner, OVHcloud, Scaleway) | Default chosen; provider is a configuration detail |
 | Orchestration | Docker Engine + Docker Compose on VMs; one compose project per VM role | Default chosen; Kubernetes variant in 3.4 |
 | Images | Built in CI, pushed to a private EU-reachable registry (GitHub Container Registry or provider registry), tagged with the git SHA, never `latest` | Decided |
-| Identity provider | Keycloak 26.x, two nodes, own database | Decided (SPEC 10.4) |
+| Identity provider | Keycloak 26.x (26.8.2 pinned), two nodes, own database | Decided (SPEC 10.4) |
 | LLM observability | Langfuse v3 self-hosted on the ops VM | Decided (SPEC) |
 | Metrics, logs, alerts | Prometheus, Loki, Grafana, Alertmanager, self-hosted on the ops VM | Default chosen |
 | Secrets | SOPS-encrypted files in git (age keys), decrypted on the VM at deploy time | Default chosen |
@@ -255,7 +255,7 @@ Keycloak and Langfuse each use their own role, limited to their database.
   - Every later change: `keycloak-config-cli` applies the realm files idempotently in the deploy pipeline (users are never managed through these files).
   - Changes made in the admin console must be exported back to git; the next deploy overwrites drift.
 - **Admin access:** admin console only over VPN (`/admin` blocked at the edge). The temporary bootstrap admin is replaced by named, MFA-protected admins (runbook R-02).
-- **API service accounts:** one confidential client per realm (`appointments-admin`) with only the realm-management roles needed (manage users, manage organizations, view realm). Secrets in SOPS.
+- **API service accounts:** one confidential client per realm (`appointments-admin`, client-credentials only) with only the realm-management roles needed: `platform` realm `manage-users`, `view-users`, `query-users`; `customers` realm the same plus `manage-organizations`, `view-organizations` (Keycloak 26.7+). No `view-realm` or `manage-realm`. The client carries the `kc-admin-api` client scope (admin API audience, required by Keycloak 26.8+) and a client-role mapper. Its service-account user and role mappings are the only users defined in realm files. Secrets in SOPS, never in the realm files.
 - **Email:** each realm's SMTP settings point to Brevo SMTP with a dedicated SMTP key.
 - **Sizing:** 2 vCPU / 2 GB per node covers the expected load. Only company users log in (clients never do) and the API validates tokens locally, so about 10,000 users need under one vCPU by Keycloak's sizing guide (1 vCPU per 15 password logins/s or 120 refresh requests/s). Scale by adding nodes behind the load balancer.
 - **Upgrades:** patch releases rolled node by node; minor and major releases tested on staging first with the migration notes; plan a short maintenance window when the database schema changes.

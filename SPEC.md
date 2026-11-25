@@ -217,7 +217,7 @@ Each rule is testable; tests reference the id.
 | BR-21 | **User authentication.** People sign in only through the IdP with OAuth 2.0 Authorization Code + PKCE (S256), or the Device Authorization Grant for command-line tools. The password grant and the implicit grant are disabled. MFA (TOTP or WebAuthn) is required for platform admins and company admins. Access tokens live 5 minutes; refresh tokens rotate on every use and a reused refresh token revokes the session. |
 | BR-22 | **Token validation.** The API accepts an access token only if every check of section 10.4 passes. The company comes only from the token's organization claim (or the API key's record), never from the request body or path. A disabled user or suspended company is refused within 60 s even while the token is unexpired. |
 | BR-23 | **API keys.** Only a signed-in company user with `admin` scope creates, rotates and revokes keys. Scopes are a subset of the creator's scopes and of `admin`, `staff`, `booking`, `conversation`. Keys are shown once, stored as a SHA-256 hash, expire (default 365 days, max 730), and rotate with a grace period (default 24 h). Publishable keys for browsers carry only `conversation` and must match an allowed `Origin`. Operations that create credentials or touch personal data in bulk (users, API keys, webhook endpoints, GDPR export and erasure) require a user token: an API key, even with `admin` scope, gets 403 `user_token_required`. |
-| BR-24 | **Security events.** Company creation, suspension and reactivation; user invitation, role change and disabling; API key creation, rotation and revocation; use of a revoked or expired key; repeated authentication failures from one source are written to `security_events` with actor, time, source IP and outcome. Companies read their own events; platform admins read all. |
+| BR-24 | **Security events.** Event types: `company_created`, `company_suspended`, `company_reactivated`, `user_invited`, `user_roles_changed`, `user_disabled`, `user_enabled`, `user_removed`, `api_key_created`, `api_key_rotated`, `api_key_revoked`, `api_key_revoked_used`, `api_key_expired_used`, `repeated_authentication_failures` (10 failed authentications from one source IP within 5 minutes, one event per burst, no company). Details carry ids, never emails, tokens or secrets. Company creation, suspension and reactivation; user invitation, role change and disabling; API key creation, rotation and revocation; use of a revoked or expired key; repeated authentication failures from one source are written to `security_events` with actor, time, source IP and outcome. Companies read their own events; platform admins read all. |
 
 ---
 
@@ -365,7 +365,7 @@ Delivery: each send creates a `notifications` row (`queued → sent → delivere
 - Concurrency: appointments carry `version`; mutating calls accept `If-Match: <version>`; mismatch → 412.
 - Pagination: `cursor` + `limit` (default 50, 1–200, else 422 `invalid_request`) → `{items, next_cursor}`. Cursors are opaque (keyset on the list's sort order, so pages stay stable under inserts); a malformed cursor → 422 `invalid_request`; `next_cursor` is null on the last page.
 - Times: RFC 3339 with offset; responses include `time_zone` where relevant.
-- Rate limits: per key and per client phone for OTP; 429 with `Retry-After`.
+- Rate limits: per key and per client phone for OTP; 429 `rate_limited` with `Retry-After` (seconds until the window resets). API keys: 600 requests per minute for secret keys, 60 for publishable keys (`API_KEY_RATE_LIMIT_PER_MINUTE`, `PUBLISHABLE_KEY_RATE_LIMIT_PER_MINUTE`), fixed one-minute windows counted per API process; the edge adds per-IP limits (DEPLOYMENT.md 10).
 
 ### 10.2 Endpoints
 
@@ -373,10 +373,10 @@ Delivery: each send creates a `notifications` row (`queued → sent → delivere
 
 | Method & path | Purpose |
 | --- | --- |
-| `GET/POST /v1/platform/companies` | List all companies; create a company + IdP organization + invite first admin (`{name, slug, time_zone, default_language, admin_email}`) |
-| `GET/PATCH /v1/platform/companies/{id}` | Read or update name and status-independent details |
-| `POST /v1/platform/companies/{id}/suspend`, `/reactivate` | Change company status (`{reason}`) |
-| `POST /v1/platform/companies/{id}/admins` | Invite an additional or replacement `company_admin` |
+| `GET/POST /v1/platform/companies` | List all companies; create a company + IdP organization + invite first admin (`{name, slug, time_zone, default_language, admin_email}`; `time_zone` defaults to `Europe/Bucharest`). The slug is checked before any IdP call (taken → 409 `already_exists`); any IdP failure rolls the company back (500). Platform POSTs do not take `Idempotency-Key` (keys are stored per company) |
+| `GET/PATCH /v1/platform/companies/{id}` | Read or update `name`, `time_zone`, `default_language`; the slug (the organization alias) never changes |
+| `POST /v1/platform/companies/{id}/suspend`, `/reactivate` | Change company status (`{reason}`, required for suspend); repeating the current status is a no-op without a new event |
+| `POST /v1/platform/companies/{id}/admins` | Invite an additional or replacement `company_admin` (`{email}`; an existing user of the company → 409 `already_exists`) |
 | `GET /v1/platform/security-events` | All security events, filter by company, type, period |
 
 **Identity** (any principal)
@@ -389,12 +389,12 @@ Delivery: each send creates a `notifications` row (`queued → sent → delivere
 
 | Method & path | Purpose |
 | --- | --- |
-| `GET/POST /v1/users` | List users; invite `{email, roles}` through the IdP |
-| `PATCH/DELETE /v1/users/{id}` | Change roles, disable, remove; 422 `last_admin` for the last active admin |
-| `GET/POST /v1/api-keys` | List keys (never secrets); create `{name, kind, scopes, expires_at?, allowed_origins?}`; secret shown once |
-| `POST /v1/api-keys/{id}/rotate` | New key; the old one stays valid for `grace_hours` (default 24) |
-| `DELETE /v1/api-keys/{id}` | Revoke at once |
-| `GET /v1/security-events` | The company's own security events |
+| `GET/POST /v1/users` | List users; invite `{email, roles}` through the IdP (the user is created or reused, gets the roles, joins the organization and is emailed *update password* and *verify email*; listed `invited`); an existing email in the company → 409 `already_exists` |
+| `PATCH/DELETE /v1/users/{id}` | PATCH `{roles?, status?: active|disabled}`: change roles, disable or re-enable (an `invited` user becomes `active` only by signing in; setting it by hand → 409 `invalid_transition`). DELETE removes the user from the organization and disables the account; the row stays `disabled` (API keys reference their creator). 422 `last_admin` when the change would leave no active `company_admin` (invited admins do not count) |
+| `GET/POST /v1/api-keys` | List keys (never secrets or hashes), newest first; create `{name, kind, scopes, expires_at?, allowed_origins?}`; secret shown once. 422 `invalid_request` when scopes are not a subset of the creator's scopes, a publishable key has other scopes than `conversation` or no `allowed_origins` (`scheme://host[:port]`), a secret key has `allowed_origins`, or `expires_at` is not in the future or more than 730 days ahead |
+| `POST /v1/api-keys/{id}/rotate` | `{grace_hours?}` (default 24, 0–720). New key with the same name, kind, scopes and origins, a fresh 365-day expiry and `rotated_from_id`; the old key's `expires_at` becomes the earlier of its expiry and now + grace. Revoked or expired keys → 409 `invalid_transition` |
+| `DELETE /v1/api-keys/{id}` | Revoke at once (repeating it is a no-op) |
+| `GET /v1/security-events` | The company's own security events, newest first; filters `event_type`, `since` (inclusive), `until` (exclusive) |
 
 **Admin** (`admin`, user token or API key unless noted; some readable by other scopes as noted)
 
@@ -466,7 +466,7 @@ Delivery: each send creates a `notifications` row (`queued → sent → delivere
 
 ### 10.3 Error codes
 
-`invalid_request`, `unauthorized`, `insufficient_scope`, `not_found`, `invalid_transition`, `version_mismatch`, `idempotency_mismatch`, `slot_taken`, `hold_expired`, `booking_window`, `client_limit`, `client_restricted`, `missing_fields`, `past_cutoff`, `offer_taken`, `offer_expired`, `waitlist_limit`, `schedule_overlap`, `location_conflict`, `stay_rule_violation`, `code_invalid`, `code_expired`, `not_yet_started`, `already_marked`, `session_closed`, `rate_limited`, `token_expired`, `key_expired`, `user_token_required`, `company_suspended`, `no_company`, `last_admin`, `origin_not_allowed`, `internal_error` (any unexpected server failure; 500, no internal details in the body).
+`invalid_request`, `unauthorized`, `insufficient_scope`, `not_found`, `invalid_transition`, `version_mismatch`, `idempotency_mismatch`, `slot_taken`, `hold_expired`, `booking_window`, `client_limit`, `client_restricted`, `missing_fields`, `past_cutoff`, `offer_taken`, `offer_expired`, `waitlist_limit`, `schedule_overlap`, `location_conflict`, `stay_rule_violation`, `code_invalid`, `code_expired`, `not_yet_started`, `already_marked`, `session_closed`, `rate_limited`, `token_expired`, `key_expired`, `user_token_required`, `company_suspended`, `no_company`, `last_admin`, `origin_not_allowed`, `already_exists` (409: a unique name such as a company slug or a user's email is taken), `internal_error` (any unexpected server failure; 500, no internal details in the body).
 
 ### 10.4 Authentication and authorization
 
@@ -496,7 +496,7 @@ Both realms: an audience mapper adds `appointments-api` to `aud`; access token l
 - Format: `apk_live_<key_id>_<secret><checksum>` for secret keys, `apk_pub_<key_id>_<secret><checksum>` for publishable keys. `key_id` is 12 base62 characters (stored in clear, used for lookup); `secret` is 30 base62 characters (≈ 178 bits); `checksum` is 6 base62 characters of CRC32 over the rest, so malformed keys are rejected before any database lookup and leaked keys are recognisable by secret scanners.
 - Storage: only `key_id`, SHA-256 of the full key, scopes, kind, `allowed_origins`, `expires_at`, `revoked_at`, `last_used_at` (updated at most once a minute), creator. Compare hashes in constant time.
 - Never accepted in a URL or query string. Rate limits per key; publishable keys get stricter limits and must send an `Origin` header listed in `allowed_origins` (else 403 `origin_not_allowed`).
-- Expired → 401 `key_expired`; revoked → 401 `unauthorized` and a security event.
+- Expired → 401 `key_expired`; revoked → 401 `unauthorized`; both write a security event (`api_key_expired_used`, `api_key_revoked_used`). Origins compare case-insensitively.
 
 **Authorization rules:**
 
@@ -751,7 +751,7 @@ Each phase: write the listed tests first (they fail), then implement until they 
 ### Phase 2 — Identity, auth, tenancy and Admin API
 
 **Goal:** Keycloak realms and bootstrap CLI, JWT validation, principals and scopes, platform endpoints, company users, API keys, security events, tenancy context, idempotency, pagination, errors; all Admin endpoints of 10.2.
-**Large phase — implement in three chunks:** (a) auth core T-P2-01–03, T-P2-05–07, T-P2-18–28, T-P2-42–44; (b) platform, users and keys T-P2-04, T-P2-29–41; (c) Admin catalogue T-P2-08–17. Chunk (a) also builds the endpoints its tests need: `GET /v1/me`, `GET/PATCH /v1/company`, `GET/POST /v1/service-categories`, `GET /v1/services/{id}`, `GET /v1/resources` (chunk (c) completes the catalogue). T-P2-04 moves to (b) because it needs `POST /v1/api-keys`. Realm files are built in (a) (T-P2-43/44); Keycloak in `compose.dev.yml`, `keycloak-config-cli` and T-D-06 in (c).
+**Large phase — implement in three chunks:** (a) auth core T-P2-01–03, T-P2-05–07, T-P2-18–28, T-P2-42–44; (b) platform, users and keys T-P2-04, T-P2-29–41; (c) Admin catalogue T-P2-08–17. Chunk (a) also builds the endpoints its tests need: `GET /v1/me`, `GET/PATCH /v1/company`, `GET/POST /v1/service-categories`, `GET /v1/services/{id}`, `GET /v1/resources` (chunk (c) completes the catalogue). T-P2-04 moves to (b) because it needs `POST /v1/api-keys`. T-P2-35 is split: users, API keys and security events in (b); webhook endpoints in (c); GDPR export and erasure in Phase 9 (T-P9-04), when those routes are built. T-P2-31's worker half is the tested rule `may_send_messages(status)`; the Phase 5 worker must use it. Realm files are built in (a) (T-P2-43/44); Keycloak in `compose.dev.yml`, `keycloak-config-cli` and T-D-06 in (c).
 **Testing note:** unit and API tests sign tokens with a locally generated RSA key pair and serve the JWKS through `respx`; the IdP admin API is faked through `IdentityProviderPort`. Only T-P2-43 starts a real Keycloak container.
 
 | Test | Behaviour |

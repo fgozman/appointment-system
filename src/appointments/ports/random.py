@@ -10,3 +10,7 @@ class RandomSource(Protocol):
     def digits(self, n: int) -> str:
         """`n` random decimal digits."""
         ...
+
+    def choice(self, alphabet: str, n: int) -> str:
+        """`n` characters drawn uniformly from `alphabet`."""
+        ...

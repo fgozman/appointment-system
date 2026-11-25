@@ -15,3 +15,6 @@ class FakeRandomSource:
 
     def digits(self, n: int) -> str:
         return "".join(self._rng.choice(string.digits) for _ in range(n))
+
+    def choice(self, alphabet: str, n: int) -> str:
+        return "".join(self._rng.choice(alphabet) for _ in range(n))

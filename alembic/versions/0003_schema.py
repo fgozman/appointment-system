@@ -488,7 +488,7 @@ TABLES: list[str] = [
       {CREATED},
       {UPDATED},
       {TENANT_KEY},
-      UNIQUE (company_id, reference_code),
+      CONSTRAINT appointments_reference_code_unique UNIQUE (company_id, reference_code),
       {ref("client_id", "clients")},
       {ref("service_id", "services")},
       {ref("resource_id", "resources")},

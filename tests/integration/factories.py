@@ -7,10 +7,12 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+from appointments.db.errors import sqlstate as sqlstate  # re-exported for tests
+from appointments.domain.reference_codes import REFERENCE_CODE_ALPHABET
+
+CODE_ALPHABET = REFERENCE_CODE_ALPHABET
 _counter = itertools.count(1)
 
 
@@ -22,11 +24,6 @@ def next_reference_code() -> str:
         n, i = divmod(n, len(CODE_ALPHABET))
         chars.append(CODE_ALPHABET[i])
     return "APT-" + "".join(reversed(chars))
-
-
-def sqlstate(error: DBAPIError) -> str | None:
-    code: str | None = getattr(error.orig, "sqlstate", None)
-    return code
 
 
 async def _insert(conn: AsyncConnection, table: str, values: dict[str, Any]) -> uuid.UUID:

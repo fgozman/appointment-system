@@ -149,7 +149,7 @@ Supported domains (all configured, not coded separately):
 | Port | Methods (minimum) | Fake behaviour |
 | --- | --- | --- |
 | `Clock` | `now() -> datetime (UTC)` | Fixed, advanceable |
-| `RandomSource` | `token(n)`, `digits(n)` | Seeded |
+| `RandomSource` | `token(n)`, `digits(n)`, `choice(alphabet, n)` (reference codes) | Seeded |
 | `MessagingPort` | `send_whatsapp(to, template, vars)`, `send_sms(to, text)`; parse inbound and status callbacks | Records sent messages; can be set to fail per channel |
 | `EmailPort` | `send(to, subject, body)` | Records; can fail |
 | `ChatModelFactory` | `for_node(node, company_id) -> ChatModel` | Returns `FakeChatModel` with scripted outputs |

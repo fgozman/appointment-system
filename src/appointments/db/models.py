@@ -544,7 +544,7 @@ class Appointment(Base):
     __tablename__ = "appointments"
     __table_args__ = (
         UniqueConstraint("company_id", "id"),
-        UniqueConstraint("company_id", "reference_code"),
+        UniqueConstraint("company_id", "reference_code", name="appointments_reference_code_unique"),
         tenant_ref("client_id", "clients"),
         tenant_ref("service_id", "services"),
         tenant_ref("resource_id", "resources"),

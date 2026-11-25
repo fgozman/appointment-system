@@ -15,6 +15,7 @@ from appointments.container import AppOverrides
 from appointments.domain.api_keys import ApiKeyKind, generate_api_key
 from appointments.main import create_app
 from tests.api.asgi import running
+from tests.api.contract import OpenApiContract
 from tests.api.database import SharedConnectionDatabase
 from tests.auth.tokens import (
     CUSTOMERS_ISSUER,
@@ -120,7 +121,11 @@ async def api(
         database=database,
         identity_provider=idp,
     )
-    async with running(create_app(auth_settings, overrides=overrides)) as client:
+    app = create_app(auth_settings, overrides=overrides)
+    contract = OpenApiContract(app.openapi())
+    async with running(app) as client:
+        client.event_hooks["response"].append(contract.hook())  # every response, T-P2-17
+        client.contract = contract  # type: ignore[attr-defined]
         yield client
 
 

@@ -11,19 +11,34 @@ def _csv(value: str) -> frozenset[str]:
     return frozenset(item.strip() for item in value.split(",") if item.strip())
 
 
-class Settings(BaseSettings):
-    """Configuration from environment variables (DEPLOYMENT.md 6.1)."""
+def realm_of(issuer: str) -> str:
+    """`https://auth.example.eu/realms/customers` → `customers`."""
+    return issuer.rstrip("/").rsplit("/realms/", 1)[-1]
+
+
+class IdentityProviderSettings(BaseSettings):
+    """Issuers and the Keycloak admin client; enough for the admin CLI (no database)."""
 
     model_config = SettingsConfigDict(env_file=None, extra="ignore")
 
+    oidc_platform_issuer: str = "http://localhost:8080/realms/platform"
+    oidc_customers_issuer: str = "http://localhost:8080/realms/customers"
+    keycloak_admin_url: str = "http://localhost:8080"
+    keycloak_admin_client_id: str = "appointments-admin"
+    keycloak_admin_client_secret: str = ""
+
+
+class Settings(IdentityProviderSettings):
+    """Configuration from environment variables (DEPLOYMENT.md 6.1)."""
+
     app_env: Literal["local", "ci", "staging", "production"] = "local"
     database_url: str = Field(min_length=1)
+    # Platform routes connect as `app_platform`; unset means `database_url` (local only).
+    platform_database_url: str | None = None
     log_level: str = "INFO"
     # /ready answers 503 this long after SIGTERM before shutdown starts.
     shutdown_drain_seconds: float = Field(default=10.0, ge=0)
 
-    oidc_platform_issuer: str = "http://localhost:8080/realms/platform"
-    oidc_customers_issuer: str = "http://localhost:8080/realms/customers"
     oidc_audience: str = "appointments-api"
     oidc_allowed_algs: str = "RS256,ES256"
     # `azp` values accepted per realm (SPEC 10.4 check 4).

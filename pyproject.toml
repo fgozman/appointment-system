@@ -32,6 +32,9 @@ dependencies = [
     "typer>=0.13",
 ]
 
+[project.scripts]
+appointments = "appointments.cli:main"
+
 [dependency-groups]
 dev = [
     "pytest>=8.3",

@@ -192,7 +192,7 @@ class KeycloakAdmin:
 
 
 def _created_id(response: httpx.Response) -> str:
-    location = response.headers.get("Location", "")
+    location = str(response.headers.get("Location", ""))
     created = location.rstrip("/").rsplit("/", 1)[-1]
     if response.status_code != 201 or not created:
         raise IdentityProviderError("identity provider did not return a created resource")

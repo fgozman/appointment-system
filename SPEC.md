@@ -549,6 +549,29 @@ PostgreSQL 16, extensions `btree_gist`, `citext`. UUID primary keys (`gen_random
 | `notifications` | `client_id`, `appointment_id`, `waitlist_offer_id`, `template_key`, `channel`, `language`, `recipient`, `status`, `provider_message_id` (unique when set), `error`, timestamps |
 | `inbox_items` | `kind` (`handoff`, `unconfirmed`, `unclear_reply`, `past_cutoff`, `not_understood`), `status`, `client_id`, `appointment_id`, `session_id`, `summary`, `closed_at`, `closed_by_type`, `closed_by_id`, `close_note` |
 
+**Enum values** not fixed elsewhere in this spec (decided in Phase 1):
+
+| Column | Values |
+| --- | --- |
+| `resources.kind` | `person`, `asset` |
+| `fee_kind` (services, appointment fee snapshot) | `price`, `deposit`, `no_show_fee` |
+| `appointments.hold_purpose` | `client`, `waitlist_offer` |
+| `appointments.cancel_reason` | `client_request`, `staff_request`, `auto_deadline`, `rescheduled` |
+| `appointments.created_via`, all channel columns | `whatsapp`, `sms`, `email`, `chat`, `api` |
+| `outcome_marked_by_type`, `inbox_items.closed_by_type` | `company_user`, `api_key` |
+| `reminders.status` | `pending`, `sent`, `skipped`, `cancelled`, `failed` |
+| `notifications.status` | `queued`, `sent`, `delivered`, `failed`, `skipped` |
+| `webhook_deliveries.status` | `pending`, `delivered`, `retrying`, `dead` |
+| `sessions.status` | `open`, `closed`, `handed_off`, `expired` |
+| `inbox_items.status` | `open`, `closed` |
+| `messages.role` | `client`, `assistant`, `staff`, `system` |
+| `security_events.outcome` | `success`, `failure` (`event_type` is free text) |
+| `model_registry.provider` | `anthropic`, `bedrock`, `vertex`, `openai_compatible`, `ollama` |
+
+Defaults of the company jsonb policies follow section 7: `no_show_policy` `{counts_late_cancellation, window_months, actions[{count, action: warn|limit_active|block, limit?}], prepaid_exempt}`; `waitlist_policy` `{offer_mode, batch_size, priority, offer_window_near_minutes, offer_window_far_minutes, near_threshold_hours, max_offers_per_entry_per_day, waitlist_first}`; `retention_policy` `{messages_days, appointments_months, waitlist_days, notifications_days, audit_months, security_events_months, inactive_clients_months}`. Services carry the same columns as nullable overrides for every field marked *(service)*.
+
+References between tenant tables are composite foreign keys `(company_id, x_id) → x(company_id, id)`, so no row can point into another company, even for `app_jobs`.
+
 ### 11.3 Integrity rules the database must enforce
 
 ```sql
@@ -570,11 +593,13 @@ EXCLUDE USING gist (location_id WITH =, weekday WITH =, minutes WITH &&, valid W
 EXCLUDE USING gist (company_id WITH =, room_type WITH =, dates WITH &&);
 ```
 
-Also: check constraints (held ⇒ `hold_expires_at` and `hold_purpose` set; client null only for waitlist-offer holds; cancelled ⇒ `cancel_reason`; interval services ⇒ `duration_minutes`; night-range ⇒ check-in/out times; fee amount and currency both or neither); an AFTER trigger writing `appointment_events` on insert and status change, reading actor from `app.actor_type`, `app.actor_id`, `app.channel` settings; a function `expire_holds(resource_id)` used before booking. Map `exclusion_violation` to API 409 `slot_taken`.
+Also: check constraints (held ⇒ `hold_expires_at` and `hold_purpose` set; client null only for waitlist-offer holds, in status `held` or `expired` (a released offer hold expires without a client); cancelled ⇒ `cancel_reason`; interval services ⇒ `duration_minutes`; night-range ⇒ check-in/out times; fee amount, currency and kind all or none); an AFTER trigger writing `appointment_events` on insert and status change, reading actor from `app.actor_type`, `app.actor_id`, `app.channel` settings (unset actor → `system`; `created_at` from `clock_timestamp()`; `SECURITY DEFINER`, so API roles cannot insert audit rows themselves); a function `expire_holds(resource_id, now DEFAULT now())` used before booking, returning the number of holds released (`resource_id` NULL → every hold visible to the caller; `now` lets callers pass the injected `Clock`). Map `exclusion_violation` to API 409 `slot_taken`.
 
 ### 11.4 Row-level security
 
 Enable RLS on every tenant table with policy `company_id = current_setting('app.company_id', true)::uuid` (USING and WITH CHECK). `companies` filters on `id`. `model_registry` allows reading global rows (`company_id IS NULL`). The API connects as `app_api` (no BYPASSRLS); the worker uses `app_jobs` (BYPASSRLS) and sets `app.company_id` per job anyway. Platform routes use `app_platform`, which has privileges only on `companies`, `company_users` and `security_events` and none on tenant business tables. `security_events` RLS lets a company read rows with its own `company_id`. Tests must prove cross-tenant reads return nothing and writes are refused.
+
+Policies read `NULLIF(current_setting('app.company_id', true), '')::uuid`, so a transaction without tenant context sees no rows. `app_platform` has a `USING (true)` policy on its three tables (it works across companies). `app_api` may only `SELECT, UPDATE` its own `companies` row, only `SELECT` `appointment_events`, and only `SELECT, INSERT` `client_consents` (append-only). Roles are created by migration `0002` as `NOLOGIN`; provisioning grants `LOGIN` and passwords. Downgrading revokes privileges but keeps the cluster-wide roles.
 
 ---
 

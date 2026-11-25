@@ -38,11 +38,20 @@ async def test_T_P0_03_upgrade_head_then_downgrade_one_on_empty_database(
         assert head is not None
 
         await run_alembic(url, "downgrade", "-1")
-        assert await _version(url) != head
-        assert not {"btree_gist", "citext"} & await _extensions(url)
+        previous = await _version(url)
+        assert previous not in (None, head)
 
         await run_alembic(url, "upgrade", "head")
         assert await _version(url) == head
+
+
+async def test_T_P0_03_downgrade_to_base_removes_extensions(postgres_url: str) -> None:
+    async with scratch_database(postgres_url) as url:
+        await run_alembic(url, "upgrade", "head")
+        await run_alembic(url, "downgrade", "base")
+        assert await _version(url) is None
+        assert not {"btree_gist", "citext"} & await _extensions(url)
+        await run_alembic(url, "upgrade", "head")
 
 
 async def test_T_P0_03_upgrade_head_is_idempotent(postgres_url: str) -> None:

@@ -1,6 +1,5 @@
 """RFC 9457 problem+json responses with a `code` from SPEC.md 10.3."""
 
-import logging
 from http import HTTPStatus
 from typing import Any
 
@@ -11,8 +10,6 @@ from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 PROBLEM_JSON = "application/problem+json"
-
-logger = logging.getLogger(__name__)
 
 
 class Problem(BaseModel):
@@ -92,12 +89,11 @@ async def _validation_error(request: Request, exc: RequestValidationError) -> JS
     )
 
 
-async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
-    logger.error("unhandled error", exc_info=exc)
+def internal_error_response(request: Request) -> JSONResponse:
+    """500 problem without internals; the request middleware logs the cause."""
     return problem_response(request, 500, None)
 
 
 def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, _http_exception)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, _validation_error)  # type: ignore[arg-type]
-    app.add_exception_handler(Exception, _unhandled)

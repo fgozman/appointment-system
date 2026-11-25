@@ -26,3 +26,7 @@ def not_found() -> AppError:
 
 def already_exists(detail: str) -> AppError:
     return AppError(409, "already_exists", detail)
+
+
+def in_use(detail: str) -> AppError:
+    return AppError(409, "in_use", detail)

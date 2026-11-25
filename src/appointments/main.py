@@ -8,7 +8,9 @@ from fastapi import FastAPI
 from appointments.api import (
     api_keys,
     company,
+    faq,
     health,
+    locations,
     me,
     platform,
     resources,
@@ -82,6 +84,8 @@ def create_app(
         service_categories,
         services,
         resources,
+        locations,
+        faq,
     ):
         app.include_router(module.router)
     return app

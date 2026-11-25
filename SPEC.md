@@ -1,0 +1,977 @@
+# Appointment System — Implementation Specification v1
+
+> **For the coding agent.** This file is the single source of truth. Build the system phase by phase
+> (section 15), test-first (rules in `AGENTS.md`). Do not start a phase until every test of the previous phase passes.
+> If this spec is ambiguous or contradicts itself, stop and ask; do not guess. If you change behaviour,
+> update this file in the same commit.
+>
+> **Usage with pi:** keep this file at the repository root as `SPEC.md`, then run, for example,
+> `pi @SPEC.md "Implement Phase 3"`. `AGENTS.md` at the repository root carries the working
+> rules (TDD, definition of done), so pi loads them in every session. `DEPLOYMENT.md` specifies environments,
+> infrastructure, CI/CD, backups and operations, with its own verification tests (`T-D-xx`).
+
+---
+
+## Contents
+
+1. Agent working rules (see AGENTS.md)
+2. Product summary and scope
+3. Glossary
+4. Technology stack and repository layout
+5. Domain model and state machines
+6. Business rules (BR-01 … BR-24)
+7. Configurable policies and defaults
+8. Flows A–E
+9. Notifications
+10. Web API
+11. Database design
+12. Conversation graph and model layer
+13. Non-functional requirements
+14. Data retention and privacy
+15. Implementation phases (TDD plan)
+16. Traceability: rules → phases
+17. Out of scope for v1
+
+---
+
+## 1. Agent working rules (TDD)
+
+The working rules live in **`AGENTS.md`** at the repository root, which pi loads in every session: the TDD loop, test rules, definition of done, architecture rules and safety rules. They are not repeated here, so there is one place to change them.
+
+This specification defines **what** to build; `AGENTS.md` defines **how** to work.
+
+---
+
+## 2. Product summary and scope
+
+A multi-tenant appointment platform. A **client** books a time slot for a company's **service** through a conversation (WhatsApp or any channel built on the API) or through structured API calls. The system sends reminders asking the client to confirm, handles cancellations, reschedules and a waitlist, and keeps staff informed through an inbox. Each **company** configures its services, resources, schedules and policies through the API.
+
+Supported domains (all configured, not coded separately):
+
+| Domain | Services | Resource booked | Slot shape | Extra booking data |
+| --- | --- | --- | --- | --- |
+| Restaurant | Table reservation | Table, by seats | Fixed sitting, e.g. 2 h | Party size, requests |
+| Hotel | Room reservation | Room, by room type | Night range with check-in/out times | Stay dates, guests |
+| Health clinic | ORL, urology, cardiology consultation | Doctor, with their cabinet as one resource | Fixed duration, e.g. 20–30 min | Patient name, date of birth |
+| Public institution | Land registry (carte funciară) request, tax payment | Desk or clerk | Short fixed duration; parallel desks | Personal ID number, request type |
+
+**In scope (v1):** the Web API only (Platform, Admin, Staff, Booking, Conversation, Inbound callbacks, outgoing webhooks) and the back end behind it: platform super admins who onboard companies, company user accounts signing in with OAuth 2.0 / OpenID Connect (JWT access tokens), API keys that company admins create for their API clients, booking conversation driven by a language model, WhatsApp booking channel, reminders and confirmation, cancel and reschedule, waitlist, fee display, no-show tracking, notifications, staff inbox, multilingual conversations, data retention jobs.
+
+**Out of scope (v1):** see section 17.
+
+---
+
+## 3. Glossary
+
+| Term | Meaning |
+| --- | --- |
+| Company | Tenant. Identified publicly by `slug` (company token) and internally by `id`. Created only by a platform super admin; status `active` or `suspended`. |
+| Platform super admin | Operator account of the platform, predefined at deployment. Creates, suspends and reactivates companies. Has no access to tenant business data. |
+| Company user | A person in a company who signs in through the identity provider. Roles: `company_admin` (manages the company, its users and API keys) and `staff` (day-to-day operations). |
+| API client | A system that calls the API with an API key: the company's own system, a WhatsApp bridge, a web widget, a partner app. |
+| Identity provider (IdP) | Keycloak, the OAuth 2.0 / OpenID Connect authorization server that authenticates people and issues JWT access tokens. The API only validates tokens. |
+| Access token | Short-lived signed JWT issued by the IdP and sent as `Authorization: Bearer`. |
+| API key | Long-lived secret credential for an API client, created by a company admin, limited by scopes, expiry and (for browser keys) allowed origins. |
+| Principal | The authenticated caller of a request: platform admin, company user or API key, with its company and scopes. |
+| Service category | Optional grouping of services. |
+| Service | What the client books. Has slot type, duration, optional fee, required booking fields, policy overrides. |
+| Resource | What the appointment occupies: a person (doctor, clerk) or an asset (table, room, desk). Has a capacity. Exactly one resource per appointment; a doctor and their cabinet count as one resource. |
+| Provider | A resource of kind `person`, shown by name. |
+| Location | A place such as a cabinet. A person resource has a default location, or one per schedule block. |
+| Schedule block | Weekly working hours of a resource (weekday + time range + validity dates + optional location). |
+| Schedule exception | Closed period (holiday, leave, blocked time) or extra opening. |
+| Slot | A bookable interval for a service on a resource, computed, never stored. |
+| Hold | A short temporary reservation of a slot (an appointment row in status `held`). |
+| Appointment | A client's booking of a slot, with a state (section 5.2) and a reference code like `APT-7K3Q9M`. |
+| Client | The person booking, identified per company by phone (E.164) and/or email. |
+| Session | One conversation between a client and the system. |
+| Reminder | A scheduled message asking the client to confirm. |
+| Waitlist entry / offer | A client's request to be told when a slot frees up; an offer of a held slot to waiting clients. |
+| Inbox item | A handoff or alert for staff. |
+| Channel | `whatsapp`, `sms`, `email`, `chat`, `api`. |
+
+---
+
+## 4. Technology stack and repository layout
+
+### 4.1 Decided stack
+
+| Component | Choice |
+| --- | --- |
+| Language | Python 3.12, managed with `uv` |
+| Web API | FastAPI, Pydantic v2; OpenAPI 3.1 generated from code |
+| Database | PostgreSQL 16; SQLAlchemy 2 (async, `asyncpg`); Alembic migrations |
+| Identity provider | Keycloak 26 or later, self-hosted in the EU, its own PostgreSQL database; Organizations feature enabled. The API is an OAuth 2.0 resource server only: never build a custom authorization server |
+| Token validation | `PyJWT[crypto]` with a cached JWKS client; Keycloak admin REST API through `httpx` behind `IdentityProviderPort` |
+| Conversation orchestration | LangGraph; state in `langgraph-checkpoint-postgres` |
+| Language models | Provider-independent layer over LangChain chat models: `anthropic`, `bedrock`, `vertex`, `openai_compatible` (Mistral, vLLM …), `ollama`. Anthropic in development |
+| Observability | Langfuse (self-hosted, EU) via OpenTelemetry; structured JSON logs |
+| WhatsApp and SMS | Twilio or a similar provider, behind a `MessagingPort` |
+| Email | Brevo, behind an `EmailPort` |
+| Jobs and scheduling | A worker process polling due rows with `SELECT … FOR UPDATE SKIP LOCKED` (reminders, holds, waitlist offers, webhooks, retention) |
+| Helper libraries | `lingua-language-detector` (language), `dateparser` (dates), `rapidfuzz` (name matching), `phonenumbers` (E.164), `hashlib` SHA-256 for API key hashes (keys carry ≥ 178 bits of entropy, so a slow password hash is unnecessary), `typer` for the admin CLI |
+| Testing | `pytest`, `pytest-asyncio`, `testcontainers[postgres]`, `hypothesis`, `time-machine`, `respx`, `schemathesis` (contract), `pytest-cov` |
+| Quality | `ruff` (lint + format), `mypy --strict` |
+| Hosting | EU only; Docker images; `docker-compose.yml` for local Postgres, Keycloak and Langfuse |
+
+### 4.2 Repository layout
+
+```
+.
+├── SPEC.md                    # this file
+├── AGENTS.md                  # working rules loaded by pi every session
+├── pyproject.toml
+├── docker-compose.yml         # postgres:16, keycloak (from Phase 2), langfuse (from Phase 9)
+├── deploy/                    # Dockerfiles, compose files, edge, observability, secrets (see DEPLOYMENT.md 18)
+│   └── keycloak/              # realm exports: platform-realm.json, customers-realm.json, test-realm.json
+├── alembic/                   # migrations
+├── src/appointments/
+│   ├── main.py                # FastAPI app factory
+│   ├── config.py              # settings (pydantic-settings)
+│   ├── api/                   # routers: admin, staff, booking, conversation, inbound
+│   ├── auth/                  # JWT validation, API keys, principals, scopes, client tokens, tenancy context
+│   ├── cli.py                 # admin CLI: bootstrap-platform-admin
+│   ├── domain/                # pure logic: entities, state machine, policies, slots
+│   ├── services/              # use cases: booking, waitlist, reminders, notifications ...
+│   ├── db/                    # SQLAlchemy models, repositories, session with RLS setting
+│   ├── ports/                 # Clock, Random, MessagingPort, EmailPort, ChatModelFactory, IdentityProviderPort
+│   ├── adapters/              # twilio, brevo, model providers, system clock
+│   ├── conversation/          # LangGraph graph, nodes, prompts, model registry
+│   ├── worker/                # job runner and jobs
+│   └── observability/         # logging, tracing
+└── tests/
+    ├── unit/  integration/  api/  conversation/  concurrency/  eval/
+    └── fakes/                 # FakeClock, FakeMessaging, FakeEmail, FakeChatModel
+```
+
+### 4.3 Ports (interfaces with fakes)
+
+| Port | Methods (minimum) | Fake behaviour |
+| --- | --- | --- |
+| `Clock` | `now() -> datetime (UTC)` | Fixed, advanceable |
+| `RandomSource` | `token(n)`, `digits(n)` | Seeded |
+| `MessagingPort` | `send_whatsapp(to, template, vars)`, `send_sms(to, text)`; parse inbound and status callbacks | Records sent messages; can be set to fail per channel |
+| `EmailPort` | `send(to, subject, body)` | Records; can fail |
+| `ChatModelFactory` | `for_node(node, company_id) -> ChatModel` | Returns `FakeChatModel` with scripted outputs |
+| `LanguageDetector` | `detect(text) -> (lang, confidence)` | Table-driven |
+| `IdentityProviderPort` | `create_organization(company)`, `invite_user(org, email, role)`, `set_roles(user, roles)`, `disable_user(user)`, `create_platform_admin(email)`, `list_platform_admins()` | Records calls; returns fake ids |
+| `JwksSource` | `get_signing_key(kid)` | Serves keys of a locally generated test key pair |
+
+---
+
+## 5. Domain model and state machines
+
+### 5.1 Entities (persistent)
+
+Company, CompanyUser, ApiKey, SecurityEvent, WebhookEndpoint, WebhookDelivery, ModelAssignment, ServiceCategory, Service, Location, Resource, ServiceResource, ScheduleBlock, ScheduleException, StayRule, Client, ClientConsent, ClientVerification, Appointment, AppointmentEvent, Reminder, WaitlistEntry, WaitlistOffer, Session, Message, FaqEntry, MessageTemplate, Notification, InboxItem. Columns are in section 11.
+
+### 5.2 Appointment states
+
+| From | To | Trigger | Actor |
+| --- | --- | --- | --- |
+| (new) | `held` | Client picks a slot (or system holds a slot for a waitlist offer) | client / system |
+| `held` | `booked` | Client confirms the summary; waitlist offer accepted | client |
+| `held` | `expired` | Hold time passes or session abandoned | system |
+| `booked` | `confirmed` | Client confirms the reminder | client |
+| `booked` | `cancelled` | Client or staff cancels; auto-cancel at deadline | client / staff / system |
+| `confirmed` | `cancelled` | Client or staff cancels | client / staff |
+| `booked`, `confirmed` | `cancelled` (reason `rescheduled`) | Reschedule committed: new appointment `booked`, old cancelled in the same transaction | client / staff |
+| `booked`, `confirmed` | `completed` | Staff marks attended (API), after start time | staff |
+| `booked`, `confirmed` | `no_show` | Staff marks not attended (API), after start time | staff |
+
+Final states: `expired`, `cancelled`, `completed`, `no_show`. Any other transition is rejected with `invalid_transition`. A state-machine module in `domain/` owns this table; unit tests cover every allowed and a sample of forbidden transitions.
+
+### 5.3 Waitlist states
+
+Entry: `waiting → offered → fulfilled`; `offered → waiting` after decline, timeout or taken by another client; `waiting | offered → withdrawn | expired`.
+Offer: `open → accepted | declined | expired | taken`.
+
+---
+
+## 6. Business rules
+
+Each rule is testable; tests reference the id.
+
+| Id | Rule |
+| --- | --- |
+| BR-01 | **Slot generation.** Slots = resource schedule blocks (valid on the date, in the company time zone) − closed exceptions + extra openings − active appointments (`held`, `booked`, `confirmed`), cut into service duration + buffer, aligned to the block start. |
+| BR-02 | **Capacity.** A resource serves up to `capacity` concurrent appointments. Free capacity = capacity − overlapping active appointments. Restaurant tables also require `party_size ≤ seats`. |
+| BR-03 | **Booking window.** A slot must start at least `min_lead_minutes` after now and no later than `max_horizon_days` ahead. |
+| BR-04 | **Hold and atomic commit.** Choosing a slot creates a hold lasting `hold_minutes`. Committing turns the held row into `booked` in one transaction. The database rejects double booking (section 11.3). Expired holds are released before each booking attempt and by a job every minute. |
+| BR-05 | **Slots shown.** At most `slots_shown` slots, nearest first, filterable by day, part of day, provider or resource. Hotel services instead return every room free for the whole stay. |
+| BR-06 | **Time zones.** Store UTC; show the company time zone, named in every client message. |
+| BR-07 | **Client identity.** A client needs a phone (E.164) or an email; a phone is required for WhatsApp/SMS. Reading or changing an existing appointment through Booking/Conversation requires a client token obtained with a one-time 6-digit code (valid 10 min, max 5 attempts). Inbound WhatsApp/SMS from the client's own number counts as verified for appointments linked to that number. |
+| BR-08 | **Per-client limit.** At most `max_active_per_client_service` active appointments per client per service. |
+| BR-09 | **Reminder timing.** Company default offsets (e.g. 1440 and 120 min before), overridable per service. Offsets already past at booking time are skipped. Reminders falling in quiet hours (`21:00–08:00` default, company time) move to the end of quiet hours, unless that is after the appointment start, in which case they are sent at the start of quiet hours. |
+| BR-10 | **Confirmation deadline.** If not confirmed `confirmation_deadline_minutes` before start, the service's `deadline_policy` applies: `auto_cancel` (cancel, release, offer to waitlist, notify client) or `keep_unconfirmed` (keep `booked`, create inbox item `unconfirmed`). |
+| BR-11 | **Cancellation cutoff.** Clients can cancel or reschedule until `cancellation_cutoff_minutes` before start; later attempts get `past_cutoff` and an inbox item `past_cutoff`. Staff are not limited. |
+| BR-12 | **Consent.** No message on a channel without recorded consent for it (timestamp + source). Transactional replies inside a conversation the client started on that channel count as consented. |
+| BR-13 | **Language.** Detect the client's language, store it on the client, reply in it. Templates are stored per language. Languages in `pivot_languages` are translated through English. Unsupported → company default. |
+| BR-14 | **Fee display.** A service fee (price, deposit or no-show fee, with currency) is shown in slot lists, the summary and the confirmation. No payment processing: staff record payment status (`unpaid`, `partly_paid`, `paid`, `refunded`) and amount. |
+| BR-15 | **No-show restriction.** Staff mark past appointments `completed` or `no_show` via API; nothing is marked automatically. No-shows count over a rolling window; prepaid (fully or partly) no-shows do not count when `prepaid_exempt`. Actions by count per policy (warn, limit active bookings, block online booking). Staff can clear a no-show or a restriction. A blocked client starting a session or booking gets `client_restricted` and the company's instructions. |
+| BR-16 | **Waitlist.** Clients can join a waitlist (service, optional resource, date range, preferred times). Freed capacity is matched per the waitlist policy (mode, priority, batch size, offer window, waitlist-first period). Max `max_waitlist_per_client` active entries. |
+| BR-17 | **Hotel stay rules.** Night-range services search by check-in, check-out, guests and return rooms free for every night. Stay rules per room type and arrival date: min/max nights, closed to arrival, closed to departure, min/max advance days. Rules apply to new bookings only. |
+| BR-18 | **Resource location.** In `fixed` mode a person uses `default_location_id`; in `per_schedule_block` mode each block names its location. Two schedule blocks may not put two resources in one location at overlapping times on the same weekday and dates. |
+| BR-19 | **Platform super admin.** Predefined at deployment with the bootstrap CLI (section 10.4); at least two should exist (break-glass). Lives in a separate IdP realm `platform`, MFA mandatory. May create, update, suspend and reactivate companies, invite a company's admins and read security events. Has no tenant scopes, so it cannot read or change appointments, clients, conversations or catalogues. |
+| BR-20 | **Company accounts.** Only a platform super admin creates a company, together with its IdP organization and the invitation of its first `company_admin`. A `suspended` company: all its user tokens and API keys are refused with 403 `company_suspended` within 60 s; its jobs send no messages; data is kept. Reactivation restores access. |
+| BR-21 | **User authentication.** People sign in only through the IdP with OAuth 2.0 Authorization Code + PKCE (S256), or the Device Authorization Grant for command-line tools. The password grant and the implicit grant are disabled. MFA (TOTP or WebAuthn) is required for platform admins and company admins. Access tokens live 5 minutes; refresh tokens rotate on every use and a reused refresh token revokes the session. |
+| BR-22 | **Token validation.** The API accepts an access token only if every check of section 10.4 passes. The company comes only from the token's organization claim (or the API key's record), never from the request body or path. A disabled user or suspended company is refused within 60 s even while the token is unexpired. |
+| BR-23 | **API keys.** Only a signed-in company user with `admin` scope creates, rotates and revokes keys. Scopes are a subset of the creator's scopes and of `admin`, `staff`, `booking`, `conversation`. Keys are shown once, stored as a SHA-256 hash, expire (default 365 days, max 730), and rotate with a grace period (default 24 h). Publishable keys for browsers carry only `conversation` and must match an allowed `Origin`. Operations that create credentials or touch personal data in bulk (users, API keys, webhook endpoints, GDPR export and erasure) require a user token: an API key, even with `admin` scope, gets 403 `user_token_required`. |
+| BR-24 | **Security events.** Company creation, suspension and reactivation; user invitation, role change and disabling; API key creation, rotation and revocation; use of a revoked or expired key; repeated authentication failures from one source are written to `security_events` with actor, time, source IP and outcome. Companies read their own events; platform admins read all. |
+
+---
+
+## 7. Configurable policies and defaults
+
+Set per company through the Admin API; services may override fields marked *(service)*. All defaults below are confirmed.
+
+| Policy | Field | Default |
+| --- | --- | --- |
+| Hold | `hold_minutes` *(service)* | 5 |
+| Booking window | `min_lead_minutes` *(service)* / `max_horizon_days` *(service)* | 120 / 60 |
+| Slots shown | `slots_shown` | 6 |
+| Reminders | `reminder_offsets_minutes` *(service)* | `[1440, 120]` |
+| Quiet hours | `quiet_hours_start` / `quiet_hours_end` | 21:00 / 08:00 |
+| Confirmation | `confirmation_deadline_minutes` *(service)*, `deadline_policy` *(service)* | 120, `keep_unconfirmed` |
+| Cancellation | `cancellation_cutoff_minutes` *(service)* | 120 |
+| Client limits | `max_active_per_client_service` *(service)*, `max_waitlist_per_client` | 2, 3 |
+| Notification fallback | `notification_fallback` | `[whatsapp, sms, email]` |
+| Session | `session_idle_minutes`, `max_turns_per_session` | 15, 30 |
+| Location | `location_mode` | `fixed` |
+| No-show *(service)* | `counts_late_cancellation` | false |
+| | `window_months` | 12 |
+| | `actions` | 1 → warn; 2 → limit active bookings to 1; 4 → block online booking until the count drops |
+| | `prepaid_exempt` | true |
+| Waitlist *(service)* | `offer_mode` | `batch` (`sequential`, `batch`, `broadcast`) |
+| | `batch_size` | 5 |
+| | `priority` | `longest_waiting` (`most_recent`) |
+| | offer window | 30 min if the slot starts within 24 h, else 240 min |
+| | `max_offers_per_entry_per_day` | 1 |
+| | `waitlist_first` | true: the freed slot is held for the waitlist for one offer window before it becomes public |
+| Hotel | search mode | dates first; rooms shown individually; no stay rules set (1-night minimum) |
+| Languages | `supported_languages` / `pivot_languages` | empty = any / empty |
+| Retention | section 14 | — |
+
+Policy resolution: `service override ?? company default`. A `domain/policies.py` function resolves the effective policy; unit-test it.
+
+---
+
+## 8. Flows
+
+### Flow A — Booking conversation
+
+Preconditions: valid company token, company active, at least one bookable service.
+
+1. Client opens a session (Conversation API or inbound WhatsApp). Validate company; find or create the client by phone/email; check BR-15 restriction.
+2. Greet with the company name; offer the most common services as quick replies; ask how to help.
+3. Client writes free text, e.g. "cardiology tomorrow afternoon". Extract intent (`book`, `cancel`, `reschedule`, `question`, `reminder_reply`, `other`), service, date phrase, provider, booking fields.
+4. Missing or ambiguous service → list services by category, ask to pick. After 3 unrecognised answers → A5.
+5. Ask for any required booking fields still missing.
+6. No provider/resource named → list those delivering the service; client picks one, several or "any". Show up to `slots_shown` slots with date, time, time zone, resource, fee (BR-05, BR-14). Hotel: ask stay dates and guests, show free rooms (BR-17).
+7. Client picks a slot → create a hold (BR-04).
+8. Show a summary (service, time, resource, location, fee, contact, cancellation policy); ask to confirm.
+9. Client confirms → commit (`booked`).
+10. Reply with confirmation in chat; send confirmation notification (section 9).
+11. Schedule reminders (Flow B); close the session.
+
+Alternates: **A1** no availability → nearest dates, other resources, or join waitlist (Flow D). **A2** commit fails (`hold_expired`, `slot_taken`) → apologise, show nearest alternatives, back to 7. **A3** cancel/reschedule intent → Flow C. **A4** question → answer from company FAQ, return to the step. **A5** 3 unrecognised turns or escalation failed → inbox item `not_understood`/`handoff`, tell the client staff will contact them, close (`handed_off`). **A6** idle `session_idle_minutes` → release hold, close. **A7** existing active appointment for the service → show it; keep, reschedule or book another (BR-08). **A8** invalid/inactive token → generic error. **A9** client changes mind at summary → release hold, back to 6 or 4.
+
+Postconditions: appointment `booked`, reminders scheduled, client has reference code.
+
+### Flow B — Reminder and confirmation
+
+Trigger: worker finds a due reminder for a `booked` appointment.
+
+1. Send on the first channel of the fallback order with consent (BR-12), with details and options Confirm / Cancel / Reschedule (WhatsApp buttons; SMS keywords `1`/`2`/`3`; email links).
+2. Delivery failure (status callback or send error) → next channel.
+3. Reply matched to the appointment by thread or reference; if the client has several upcoming appointments and the match is unclear, ask which.
+4. Confirm → `confirmed`; thank-you; skip remaining reminders except a same-day one if configured.
+5. Cancel → Flow C cancel (cutoff applies).
+6. Reschedule → Flow C reschedule.
+7. Unclear → repeat the options once; still unclear → stays `booked`, inbox item `unclear_reply`.
+No reply → next offset if any; at the deadline apply BR-10. Replies after the start time are not confirmations. Each reminder row is sent at most once (idempotent).
+
+### Flow C — Cancel and reschedule
+
+Entry: chat intent, link in a message, reminder reply, or Staff API.
+
+Cancel: verify client (BR-07); pick the appointment if several; check cutoff (BR-11); confirm; `cancelled`, release slot → waitlist (Flow D), cancel reminders, notify client (and webhook).
+
+Reschedule: verify; check cutoff; show slots for the same service, defaulting to the same resource; hold new slot; confirm; in one transaction commit the new appointment (`booked`, `rescheduled_from_id` set) and cancel the old one (reason `rescheduled`); reschedule reminders; offer the old slot to the waitlist; notify.
+
+Company-initiated: when a closed schedule exception overlaps active appointments, the Admin/Staff API returns them; staff trigger "changed by company" notifications offering a new slot or cancellation.
+
+### Flow D — Waitlist
+
+Join: from A1 or a direct request. Record entry; confirm with active-until date and how to leave. Limits per BR-16.
+
+Offer:
+1. Capacity frees up (cancel, auto-cancel, reschedule, expired hold, new schedule block or extra opening).
+2. Find matching active entries (service, resource preference, date range, preferred times, party size) in policy order.
+3. If `waitlist_first`, create a hold with `hold_purpose = waitlist_offer` and no client, lasting the offer window.
+4. Send offers to 1 (`sequential`), `batch_size` (`batch`) or all (`broadcast`) matching entries, respecting `max_offers_per_entry_per_day`, consent and quiet hours.
+5. First to accept: the hold gets the client and becomes `booked` (as Flow A 9–11); the entry is `fulfilled`; other open offers for that hold become `taken` and those clients are told; their entries return to `waiting`.
+6. Declines and timeouts: offer the next entries; when none remain, release the hold (slot becomes public).
+End: fulfilled, withdrawn, or expired at the end of its date range (client told).
+
+### Flow E — Company onboarding and access
+
+1. **Bootstrap (once per deployment):** the operator imports the IdP realm exports and runs `appointments bootstrap-platform-admin --email ops@example.eu`. The command creates the user in the `platform` realm with required actions *update password* and *configure MFA*, and is a no-op if a platform admin already exists (unless `--additional`).
+2. The platform admin signs in (Authorization Code + PKCE, MFA) and calls `POST /v1/platform/companies` with the company details and the first admin's email.
+3. The system creates the company row, creates the IdP organization, stores its id on the company, and has the IdP send the invitation email (set password, configure MFA). A security event is written.
+4. The company admin accepts, signs in in the `customers` realm, and receives access tokens carrying the organization and role `company_admin`.
+5. The company admin configures the company (Admin API), invites more users (`POST /v1/users`, role `company_admin` or `staff`), and creates API keys for each API client (`POST /v1/api-keys`), receiving each secret once.
+6. API clients call the API with their keys; people keep using tokens.
+7. Lifecycle: rotate keys before expiry (admins are emailed 14 days before); revoke a leaked key at once; the last active `company_admin` cannot be removed or demoted; a platform admin can invite a replacement admin if a company loses all admins; a platform admin can suspend and reactivate the company.
+
+---
+
+## 9. Notifications
+
+Every message is rendered from a template per company, key, channel and language. Placeholders: `{{company}}`, `{{service}}`, `{{resource}}`, `{{start_local}}`, `{{time_zone}}`, `{{location}}`, `{{fee}}`, `{{reference_code}}`, `{{cancel_link}}`, `{{reschedule_link}}`, `{{offer_deadline}}`. Services marked `sensitive` use generic wording (no specialty) on SMS and lock-screen previews. Business-initiated WhatsApp messages use the template's approved `whatsapp_template_name`.
+
+| Key | Recipient | Channel | Content |
+| --- | --- | --- | --- |
+| `booking_confirmed` | Client | Preferred | Reference, service, time + zone, resource, address, fee, what to bring, cancellation policy, links, `.ics` (email) |
+| `reminder` | Client | Fallback order | Same details + Confirm / Cancel / Reschedule |
+| `confirmation_received` | Client | Reply channel | Short thanks |
+| `cancelled_by_client` | Client | Preferred | What was cancelled, rebook link |
+| `auto_cancelled` | Client | Preferred | Reason, rebook link |
+| `rescheduled` | Client | Preferred | Old and new time |
+| `changed_by_company` | Client | Preferred | What changed, options |
+| `waitlist_joined` | Client | Preferred | Service, range, active-until, how to leave |
+| `waitlist_offer` | Client | Fallback order | Slot(s), fee, deadline, accept/decline |
+| `waitlist_expired` | Client | Preferred | Expired, rebook link |
+| `verification_code` | Client | Requested | 6-digit code, validity |
+| `staff_alert` | Staff | Company inbox (email and/or API inbox + webhook), plus staff WhatsApp; SMS if WhatsApp unavailable | Kind, summary, client contact, links |
+| `daily_agenda` | Staff | Company inbox | Next day's appointments with confirmation status |
+
+Delivery: each send creates a `notifications` row (`queued → sent → delivered | read | failed`). On failure, try the next channel in the fallback order that has consent and a contact. Status callbacks update rows by `provider_message_id`.
+
+---
+
+## 10. Web API
+
+### 10.1 Conventions
+
+- Base path `/v1`; REST + JSON; OpenAPI 3.1 generated by FastAPI and committed as `openapi.json` in CI artefacts.
+- Auth: `Authorization: Bearer <credential>`, where the credential is either a JWT access token from the IdP (people) or an API key starting with `apk_` (API clients). Details in 10.4. Each route declares accepted scopes and whether it needs a user token; wrong scope → 403 `insufficient_scope`.
+- Scopes: `platform` (platform admins only), `admin`, `staff`, `booking`, `conversation` (company principals).
+- Tenancy: the principal's company id is set per transaction with `SET LOCAL app.company_id = '<uuid>'` (row-level security, section 11.4). Platform routes run as a separate database role without tenant data access.
+- Client token: `X-Client-Token` for client-facing actions on existing appointments (BR-07).
+- Errors: `application/problem+json` (RFC 9457) with a machine-readable `code` (codes listed in 10.3).
+- Idempotency: creating POSTs accept `Idempotency-Key` (UUID). Same key + same body within 24 h returns the stored response; same key + different body → 422 `idempotency_mismatch`.
+- Concurrency: appointments carry `version`; mutating calls accept `If-Match: <version>`; mismatch → 412.
+- Pagination: `cursor` + `limit` (default 50, max 200) → `next_cursor`.
+- Times: RFC 3339 with offset; responses include `time_zone` where relevant.
+- Rate limits: per key and per client phone for OTP; 429 with `Retry-After`.
+
+### 10.2 Endpoints
+
+**Platform** (`platform`, platform admin token only)
+
+| Method & path | Purpose |
+| --- | --- |
+| `GET/POST /v1/platform/companies` | List all companies; create a company + IdP organization + invite first admin (`{name, slug, time_zone, default_language, admin_email}`) |
+| `GET/PATCH /v1/platform/companies/{id}` | Read or update name and status-independent details |
+| `POST /v1/platform/companies/{id}/suspend`, `/reactivate` | Change company status (`{reason}`) |
+| `POST /v1/platform/companies/{id}/admins` | Invite an additional or replacement `company_admin` |
+| `GET /v1/platform/security-events` | All security events, filter by company, type, period |
+
+**Identity** (any principal)
+
+| Method & path | Purpose |
+| --- | --- |
+| `GET /v1/me` | Principal type, subject, company, roles, scopes, credential expiry |
+
+**Company users and API keys** (`admin`, user token only — API keys get 403 `user_token_required`)
+
+| Method & path | Purpose |
+| --- | --- |
+| `GET/POST /v1/users` | List users; invite `{email, roles}` through the IdP |
+| `PATCH/DELETE /v1/users/{id}` | Change roles, disable, remove; 422 `last_admin` for the last active admin |
+| `GET/POST /v1/api-keys` | List keys (never secrets); create `{name, kind, scopes, expires_at?, allowed_origins?}`; secret shown once |
+| `POST /v1/api-keys/{id}/rotate` | New key; the old one stays valid for `grace_hours` (default 24) |
+| `DELETE /v1/api-keys/{id}` | Revoke at once |
+| `GET /v1/security-events` | The company's own security events |
+
+**Admin** (`admin`, user token or API key unless noted; some readable by other scopes as noted)
+
+| Method & path | Purpose |
+| --- | --- |
+| `GET/PATCH /v1/company` | Settings and policy defaults |
+| `GET/POST /v1/service-categories`, `PATCH/DELETE /v1/service-categories/{id}` | Categories (GET also booking, conversation) |
+| `GET/POST /v1/services`, `GET/PATCH/DELETE /v1/services/{id}` | Services (GET also booking, conversation; DELETE deactivates) |
+| `GET/PUT /v1/services/{id}/resources` | Resources delivering a service (GET also booking, conversation) |
+| `GET/POST /v1/resources`, `GET/PATCH/DELETE /v1/resources/{id}` | Resources (GET also staff) |
+| `GET/POST /v1/resources/{id}/schedule-blocks`, `DELETE /v1/schedule-blocks/{id}` | Weekly hours; 409 `schedule_overlap` / `location_conflict` |
+| `GET/POST /v1/schedule-exceptions`, `DELETE /v1/schedule-exceptions/{id}` | Closed periods / extra openings (also staff); POST returns `affected_appointments` |
+| `GET/POST /v1/locations`, `PATCH/DELETE /v1/locations/{id}` | Locations |
+| `GET/POST /v1/stay-rules`, `DELETE /v1/stay-rules/{id}` | Hotel stay rules |
+| `GET/PUT /v1/message-templates`, `POST /v1/message-templates/translate` | Templates; translation job creates unapproved drafts |
+| `GET/POST /v1/faq-entries`, `PATCH/DELETE /v1/faq-entries/{id}` | FAQ for the answer node |
+| `GET/POST /v1/webhook-endpoints`, `PATCH/DELETE /v1/webhook-endpoints/{id}` | Webhooks; signing secret shown once; user token only |
+| `GET /v1/webhook-deliveries`, `POST /v1/webhook-deliveries/{id}/retry` | Delivery log, dead letters |
+| `GET /v1/model-registry`, `PUT/DELETE /v1/model-registry/{node}` | Effective models; company overrides |
+| `GET /v1/clients/{id}/export`, `POST /v1/clients/{id}/erasure` | GDPR export and erasure; user token only |
+
+**Conversation** (`conversation`)
+
+| Method & path | Purpose |
+| --- | --- |
+| `POST /v1/sessions` | Start: `{channel, client, language?, first_message?}` → `SessionTurn` |
+| `POST /v1/sessions/{id}/messages` | `{text}` or `{quick_reply_id}` → `SessionTurn` (messages, quick replies, slots, stay options, summary, appointment) |
+| `GET /v1/sessions/{id}` | Session (also staff) |
+| `POST /v1/sessions/{id}/close` | Close; release holds |
+
+**Booking** (`booking`, `conversation`)
+
+| Method & path | Purpose |
+| --- | --- |
+| `GET /v1/availability` | `service_id`, `resource_id[]`, `from`, `to`, `part_of_day`, `party_size`, `limit` → slots + `none_reason` |
+| `GET /v1/stay-availability` | `service_id`, `check_in`, `check_out`, `guests` → rooms; 422 on stay-rule violation |
+| `POST /v1/holds`, `DELETE /v1/holds/{id}` | Create / release a hold; 409 `slot_taken` with `alternatives` |
+| `POST /v1/appointments` | `{hold_id, booking_data, preferred_channel}` → booked; 409 `hold_expired`/`slot_taken`; 422 `booking_window`, `client_limit`, `client_restricted`, `missing_fields` |
+| `GET /v1/appointments/{id}`, `GET /v1/appointments/by-reference/{code}` | Read (client token or staff) |
+| `POST /v1/appointments/{id}/confirm` | Confirm attendance |
+| `POST /v1/appointments/{id}/cancel` | Cancel (also staff); 422 `past_cutoff` for clients |
+| `POST /v1/appointments/{id}/reschedule` | `{hold_id}` → new appointment (also staff) |
+| `POST /v1/waitlist-entries`, `GET/DELETE /v1/waitlist-entries/{id}` | Join, read, leave |
+| `POST /v1/waitlist-offers/{id}/accept`, `/decline` | 409 `offer_taken`/`offer_expired` |
+| `POST /v1/client-verifications`, `POST /v1/client-verifications/{id}/check` | OTP; same response whether or not the client exists |
+
+**Staff** (`staff`)
+
+| Method & path | Purpose |
+| --- | --- |
+| `GET /v1/agenda?date=&resource_id=` | Day agenda by resource |
+| `GET /v1/appointments` | Search: `from`, `to`, `status[]`, `resource_id`, `client_id`, `outcome_missing` |
+| `POST /v1/appointments/{id}/outcome` | `{outcome: completed|no_show}`; 422 `not_yet_started`, `already_marked` |
+| `PUT /v1/appointments/{id}/payment` | `{status, paid: {amount, currency}, reference}` |
+| `GET /v1/appointments/{id}/events` | Audit trail (also admin) |
+| `GET /v1/clients`, `GET /v1/clients/{id}` | Search; client with no-show count and restriction |
+| `DELETE /v1/clients/{id}/restriction` | Clear restriction, optionally reclassify no-shows |
+| `GET /v1/inbox-items`, `POST /v1/inbox-items/{id}/close` | Staff inbox |
+
+**Inbound** (provider-authenticated, no API key)
+
+| Method & path | Purpose |
+| --- | --- |
+| `POST /v1/inbound/twilio/messages` | WhatsApp/SMS from clients; verify `X-Twilio-Signature`; route to open session, pending reminder/offer, or new session |
+| `POST /v1/inbound/twilio/status` | Delivery status; failures trigger fallback |
+| `POST /v1/inbound/brevo/events` | Email delivered/bounced; verified by secret token |
+
+**Outgoing webhooks** — events `appointment.booked|confirmed|cancelled|rescheduled|auto_cancelled|completed|no_show`, `inbox_item.created`, `waitlist.offer_sent|offer_accepted|offer_expired`. Body `{id, type, created_at, company_id, data}`. Headers `X-Webhook-Id`, `X-Webhook-Timestamp`, `X-Webhook-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + body)>`. Retries with exponential backoff (1 min doubling, 8 attempts), then status `dead`.
+
+### 10.3 Error codes
+
+`invalid_request`, `unauthorized`, `insufficient_scope`, `not_found`, `invalid_transition`, `version_mismatch`, `idempotency_mismatch`, `slot_taken`, `hold_expired`, `booking_window`, `client_limit`, `client_restricted`, `missing_fields`, `past_cutoff`, `offer_taken`, `offer_expired`, `waitlist_limit`, `schedule_overlap`, `location_conflict`, `stay_rule_violation`, `code_invalid`, `code_expired`, `not_yet_started`, `already_marked`, `session_closed`, `rate_limited`, `token_expired`, `key_expired`, `user_token_required`, `company_suspended`, `no_company`, `last_admin`, `origin_not_allowed`.
+
+### 10.4 Authentication and authorization
+
+**Identity provider setup (Keycloak 26+).** Two realms, so platform operators and customer users never share a user pool:
+
+| Realm | Users | Clients | Notes |
+| --- | --- | --- | --- |
+| `platform` | Platform super admins | `platform-console` (public, Authorization Code + PKCE S256), `appointments-cli` (Device Authorization Grant) | MFA required action for every user; no self-registration |
+| `customers` | Company users | `admin-console` (public, Authorization Code + PKCE S256; also used by Swagger UI at `/docs`), `appointments-cli` (Device Authorization Grant) | Organizations enabled, one organization per company; `organization` client scope always requested; roles `company_admin`, `staff`; MFA required for `company_admin`; no self-registration |
+
+Both realms: an audience mapper adds `appointments-api` to `aud`; access token lifespan 300 s; refresh token rotation on with reuse revoking the session; SSO session idle 30 min, max 10 h; offline tokens disabled; implicit flow and direct access (password) grants disabled; brute-force detection on; Keycloak sends emails through Brevo SMTP. Realm exports live in `deploy/keycloak/` and are linted by tests (T-P2-44).
+
+**Access token validation** (every request with a JWT; any failure → 401 `unauthorized`, or `token_expired`):
+
+1. Parse the header without trusting it. `alg` must be in the configured allowlist (`RS256`, `ES256`); reject `none` and every `HS*`.
+2. Verify the signature with the key whose `kid` matches, from the issuer's JWKS. Cache JWKS for 10 min; on an unknown `kid`, refetch at most once per minute.
+3. `iss` equals one of the two configured issuers exactly; it decides the principal type (platform or company user).
+4. `aud` contains `appointments-api`; `azp` is one of the realm's allowed clients.
+5. `exp`, `nbf`, `iat` checked with at most 60 s leeway.
+6. Token kind: the payload `typ` must be `Bearer` (Keycloak access token); ID tokens and refresh tokens are refused.
+7. Required claims: `sub`; for the `customers` realm exactly one entry in `organization`, mapped to a company through `companies.idp_organization_id` (none or several → 403 `no_company`).
+8. Roles from `realm_access.roles`: `platform_admin` → scope `platform`; `company_admin` → `admin`, `staff`, `booking`, `conversation`; `staff` → `staff`.
+9. Status check (cached at most 60 s): company `active` (else 403 `company_suspended`) and company user not disabled (else 401). The first valid token of an invited user marks them `active` and records `last_seen_at`.
+
+**API keys:**
+
+- Format: `apk_live_<key_id>_<secret><checksum>` for secret keys, `apk_pub_<key_id>_<secret><checksum>` for publishable keys. `key_id` is 12 base62 characters (stored in clear, used for lookup); `secret` is 30 base62 characters (≈ 178 bits); `checksum` is 6 base62 characters of CRC32 over the rest, so malformed keys are rejected before any database lookup and leaked keys are recognisable by secret scanners.
+- Storage: only `key_id`, SHA-256 of the full key, scopes, kind, `allowed_origins`, `expires_at`, `revoked_at`, `last_used_at` (updated at most once a minute), creator. Compare hashes in constant time.
+- Never accepted in a URL or query string. Rate limits per key; publishable keys get stricter limits and must send an `Origin` header listed in `allowed_origins` (else 403 `origin_not_allowed`).
+- Expired → 401 `key_expired`; revoked → 401 `unauthorized` and a security event.
+
+**Authorization rules:**
+
+- Each route declares its scopes and, where BR-23 requires it, `user_token_required`. Checks happen in a FastAPI dependency before the handler runs.
+- Company principals can never reach `/v1/platform/*`; platform principals can reach nothing else except `/v1/me`.
+- Any company id in a path or body must equal the principal's company, otherwise 404 (do not reveal that it exists).
+- Staff users and staff-scoped keys can do everything in the Staff API; only `admin` can change configuration.
+
+**References:** RFC 9700 (OAuth 2.0 Security Best Current Practice), RFC 7636 (PKCE), RFC 8628 (Device Authorization Grant), RFC 9068 (JWT access tokens), RFC 8725 (JWT Best Current Practices), Keycloak Server Administration Guide — Organizations, GitHub token format (prefix + checksum).
+
+---
+
+## 11. Database design
+
+### 11.1 Conventions
+
+PostgreSQL 16, extensions `btree_gist`, `citext`. UUID primary keys (`gen_random_uuid()`), `timestamptz` everywhere, half-open `tstzrange` `[start, end)` for booked periods, `int4range` of minutes since midnight for schedule blocks, `daterange` for validity. Every tenant table has `company_id` and row-level security. Enums as PostgreSQL enum types. Money as `numeric(12,2)` + `char(3)` currency.
+
+### 11.2 Tables (key columns)
+
+| Table | Key columns |
+| --- | --- |
+| `companies` | `name`, `slug` unique, `time_zone`, `default_language`, `supported_languages[]`, `pivot_languages[]`, policy columns of section 7, `no_show_policy` / `waitlist_policy` / `retention_policy` jsonb, `inbox_email`, `staff_whatsapp_e164`, `status` (`active`/`suspended`), `suspended_at`, `suspended_reason`, `idp_organization_id` unique |
+| `company_users` | `company_id`, `idp_subject` unique, `email` citext, `display_name`, `roles[]` ⊆ {`company_admin`, `staff`}, `status` (`invited`/`active`/`disabled`), `invited_at`, `last_seen_at` |
+| `security_events` | `company_id` nullable, `actor_type` (`platform_admin`, `company_user`, `api_key`, `system`), `actor_id`, `event_type`, `outcome`, `source_ip`, `detail` jsonb, `created_at` |
+| `api_keys` | `company_id`, `name`, `kind` (`secret`/`publishable`), `key_id` unique, `key_hash` unique, `scopes[]` ⊆ {`admin`,`staff`,`booking`,`conversation`} (publishable: only `conversation`), `allowed_origins[]`, `expires_at` not null, `revoked_at`, `last_used_at`, `created_by` → `company_users`, `rotated_from_id` |
+| `webhook_endpoints` | `url` (https), `secret_ciphertext`, `event_types[]`, `active` |
+| `webhook_deliveries` | `endpoint_id`, `event_id`, `event_type`, `payload`, `status`, `attempts`, `next_attempt_at`, unique (`endpoint_id`, `event_id`) |
+| `model_registry` | `company_id` nullable (global), `node`, `provider`, `model`, `base_url`, `temperature`, `max_tokens`, `timeout_ms`, `fallback_model`, `escalation_model`; unique (company or global, node) |
+| `service_categories` | `name`, `sort_order` |
+| `services` | `category_id`, `name`, `slot_type` (`interval`/`night_range`), `duration_minutes`, `buffer_minutes`, `check_in_time`, `check_out_time`, `fee_amount`, `fee_currency`, `fee_kind`, `required_fields` jsonb, `sensitive`, `active`, nullable policy overrides |
+| `locations` | `name`, `address` |
+| `resources` | `kind`, `name`, `capacity`, `seats`, `room_type`, `default_location_id`, `active` |
+| `service_resources` | (`service_id`, `resource_id`) |
+| `schedule_blocks` | `resource_id`, `weekday` 1–7, `minutes` int4range, `valid` daterange, `location_id` |
+| `schedule_exceptions` | `resource_id` nullable (whole company), `kind` (`closed`/`extra_open`), `period`, `reason` |
+| `stay_rules` | `room_type`, `dates` daterange, `min_nights`, `max_nights`, `closed_to_arrival`, `closed_to_departure`, `min_advance_days`, `max_advance_days` |
+| `clients` | `phone_e164`, `email` citext, `name`, `language`, `preferred_channel`, `restriction` jsonb, `restricted_until`, `last_activity_at`; unique per company on phone and on email; check phone or email present |
+| `client_consents` | `client_id`, `channel`, `granted`, `source`, `recorded_at` (append-only; latest wins) |
+| `client_verifications` | `client_id`, `channel`, `code_hash`, `attempts`, `expires_at`, `verified_at` |
+| `appointments` | `reference_code` (unique per company), `client_id` (null only for waitlist-offer holds), `service_id`, `resource_id`, `period`, `party_size`, `status`, `hold_purpose`, `hold_expires_at`, `exclusive`, `booking_data`, fee snapshot, `payment_status`, `paid_amount`, `booked_at`, `confirmed_at`, `cancelled_at`, `cancel_reason`, `outcome_marked_at`, `outcome_marked_by_type`, `outcome_marked_by_id`, `rescheduled_from_id`, `created_via`, `session_id`, `version` |
+| `appointment_events` | audit: `appointment_id`, `from_status`, `to_status`, `actor_type` (`client`, `company_user`, `api_key`, `system`), `actor_id`, `channel`, `detail`, `created_at` |
+| `reminders` | `appointment_id`, `offset_minutes`, `send_at`, `status`, `sent_at`; unique (`appointment_id`, `offset_minutes`) |
+| `waitlist_entries` | `client_id`, `service_id`, `resource_id`, `wanted` tstzrange, `preferred_times`, `party_size`, `booking_data`, `status`, `joined_at`, `expires_at`, `fulfilled_appointment_id` |
+| `waitlist_offers` | `entry_id`, `hold_id` → appointments, `status`, `offered_at`, `expires_at`, `responded_at` |
+| `sessions` | `client_id`, `channel`, `language`, `status`, `graph_thread_id` unique, `turns`, timestamps |
+| `messages` | `session_id`, `role`, `content`, `external_id`, `created_at` |
+| `faq_entries` | `question`, `answer`, `language` |
+| `message_templates` | `key`, `channel`, `language`, `subject`, `body`, `whatsapp_template_name`, `approved`; unique (company, key, channel, language) |
+| `notifications` | `client_id`, `appointment_id`, `waitlist_offer_id`, `template_key`, `channel`, `language`, `recipient`, `status`, `provider_message_id` (unique when set), `error`, timestamps |
+| `inbox_items` | `kind` (`handoff`, `unconfirmed`, `unclear_reply`, `past_cutoff`, `not_understood`), `status`, `client_id`, `appointment_id`, `session_id`, `summary`, `closed_at`, `closed_by_type`, `closed_by_id`, `close_note` |
+
+### 11.3 Integrity rules the database must enforce
+
+```sql
+-- capacity-1 resources: no overlapping active appointments
+EXCLUDE USING gist (resource_id WITH =, period WITH &&)
+  WHERE (exclusive AND status IN ('held','booked','confirmed'));
+
+-- capacity-N resources: BEFORE INSERT/UPDATE trigger that
+--   SELECT capacity FROM resources WHERE id = NEW.resource_id FOR UPDATE;
+--   sets NEW.exclusive := (capacity = 1);
+--   counts overlapping active appointments; raises exclusion_violation if count >= capacity.
+
+-- schedule blocks: no overlap per resource, and no two resources in one location at once
+EXCLUDE USING gist (resource_id WITH =, weekday WITH =, minutes WITH &&, valid WITH &&);
+EXCLUDE USING gist (location_id WITH =, weekday WITH =, minutes WITH &&, valid WITH &&)
+  WHERE (location_id IS NOT NULL);
+
+-- stay rules: no overlapping date ranges per room type
+EXCLUDE USING gist (company_id WITH =, room_type WITH =, dates WITH &&);
+```
+
+Also: check constraints (held ⇒ `hold_expires_at` and `hold_purpose` set; client null only for waitlist-offer holds; cancelled ⇒ `cancel_reason`; interval services ⇒ `duration_minutes`; night-range ⇒ check-in/out times; fee amount and currency both or neither); an AFTER trigger writing `appointment_events` on insert and status change, reading actor from `app.actor_type`, `app.actor_id`, `app.channel` settings; a function `expire_holds(resource_id)` used before booking. Map `exclusion_violation` to API 409 `slot_taken`.
+
+### 11.4 Row-level security
+
+Enable RLS on every tenant table with policy `company_id = current_setting('app.company_id', true)::uuid` (USING and WITH CHECK). `companies` filters on `id`. `model_registry` allows reading global rows (`company_id IS NULL`). The API connects as `app_api` (no BYPASSRLS); the worker uses `app_jobs` (BYPASSRLS) and sets `app.company_id` per job anyway. Platform routes use `app_platform`, which has privileges only on `companies`, `company_users` and `security_events` and none on tenant business tables. `security_events` RLS lets a company read rows with its own `company_id`. Tests must prove cross-tenant reads return nothing and writes are refused.
+
+---
+
+## 12. Conversation graph and model layer
+
+### 12.1 Graph
+
+```
+inbound message
+  → detect_language (code; small model only for very short text)
+  → understand_message (small model, structured output)
+  → resolve_and_match (code: dateparser in company TZ, rapidfuzz/embeddings on service & resource names; small model if still ambiguous)
+  → route_by_intent
+       book / cancel / reschedule → booking_actions (code, calls services)
+       question                  → answer_question (small model + FAQ retrieval)
+       reminder_reply            → classify_reply (buttons/keywords in code; small model for free text)
+  → write_reply (template when fixed; small model otherwise; in client language)
+  → send
+understand_message invalid twice, mixed intents, complaint → escalate (mid model)
+escalate fails → handoff_summary (small model) → inbox item + client told staff will follow up
+```
+
+State is checkpointed per session (`graph_thread_id`) with the Postgres checkpointer. Each node is a plain function `(state, deps) -> state_update`, unit-tested with fakes.
+
+### 12.2 Structured output of `understand_message`
+
+```json
+{
+  "intent": "book | cancel | reschedule | question | reminder_reply | other",
+  "service_text": "string | null",
+  "resource_text": "string | null",
+  "date_phrase": "string | null",
+  "part_of_day": "morning | afternoon | evening | null",
+  "party_size": "int | null",
+  "booking_fields": { "key": "value" },
+  "reference_code": "string | null",
+  "reply_choice": "confirm | cancel | reschedule | null",
+  "confidence": 0.0
+}
+```
+
+Validated with Pydantic. Invalid → retry once with the validation error appended; still invalid → `escalate`.
+
+### 12.3 Model registry
+
+Each model node reads `{provider, model, base_url, temperature, max_tokens, timeout_ms, fallback_model, escalation_model}` from `model_registry` (company row overrides global row; cached 60 s). A `ChatModelFactory` builds the LangChain chat model for the provider. Changing a model is configuration only. Local models must support tool calling.
+
+| Node | Tier | Development default |
+| --- | --- | --- |
+| `detect_language_fallback` | small | `anthropic` / `claude-haiku-5-5` |
+| `understand_message` | small, escalation mid | `claude-haiku-5-5` → `claude-sonnet-5-5` |
+| `match_service_fallback` | small | `claude-haiku-5-5` |
+| `answer_question` | small | `claude-haiku-5-5` |
+| `classify_reply` | small | `claude-haiku-5-5` |
+| `write_reply` | small | `claude-haiku-5-5` |
+| `translate_pivot` | small | `claude-haiku-5-5` |
+| `escalate` | mid | `claude-sonnet-5-5` |
+| `handoff_summary` | small | `claude-haiku-5-5` |
+| `translate_templates` (offline) | mid | `claude-sonnet-5-5` |
+| `evaluation_judge` (offline) | mid | `claude-sonnet-5-5` |
+
+Development uses the Anthropic API with test data only. Production with real client data must use an EU-processing route (Claude on AWS Bedrock or Google Vertex in an EU region, Mistral, or self-hosted Ollama). Model choice per node: the cheapest model meeting the node's accuracy target on its evaluation dataset (`tests/eval/`, Langfuse datasets).
+
+### 12.4 Cost controls
+
+Templates for all fixed messages; small model by default; prompt caching for fixed instructions and the company service list; `max_turns_per_session`; model never sees OTP codes or fields marked `sensitive` beyond what the node needs.
+
+---
+
+## 13. Non-functional requirements
+
+| Area | Requirement |
+| --- | --- |
+| Performance | 95% of API reads (services, availability) < 300 ms; booking commit < 1 s; chat reply < 3 s including model; reminders and waitlist offers sent within 1 min of due time |
+| Availability | 99.9% monthly |
+| Volume baseline | Per company up to 1,000 appointments/day and 100 concurrent sessions |
+| Concurrency | No double booking under concurrent requests (section 11.3), proven by tests |
+| Security | OAuth 2.0 / OIDC per RFC 9700 (section 10.4); MFA for admins; 5-minute access tokens; API keys hashed, prefixed, checksummed, expiring; secrets shown once; webhook secrets encrypted at rest; per-key, per-IP and per-phone rate limits; Twilio and Brevo callbacks verified; HTTPS only; tokens and keys never logged |
+| Tenant isolation | RLS plus application checks; tests for cross-tenant access |
+| Reliability | Idempotent jobs (row locks, unique keys); notification retries with fallback; webhook retries and dead letters |
+| Audit | Every appointment state change recorded with actor, channel, time |
+| Observability | Langfuse traces per graph node with model, tokens, cost, latency; JSON logs with request id and company id; no personal data in logs |
+| Accessibility & language | All client text translatable; any language, Romanian included |
+| Hosting | EU only for app, database, Keycloak, Langfuse, email (Brevo) and production model route |
+
+---
+
+## 14. Data retention and privacy
+
+Each company is the controller; the platform is the processor. Periods are configurable per company (`retention_policy`); a nightly job applies them, including removal from backups by backup expiry.
+
+| Data | Default retention | At the end |
+| --- | --- | --- |
+| Conversation transcripts (`messages`) | 90 days after session end | Deleted |
+| Appointments | 24 months after the appointment | Anonymised (client link and booking data removed) |
+| No-show count | Rolling 12 months | Drops out of the count |
+| Waitlist entries | 30 days after end | Deleted |
+| Notification logs | 90 days | Deleted |
+| Audit log | 24 months | Deleted |
+| Security events | 24 months | Deleted |
+| Clients with no active appointment | 24 months after last activity | Deleted |
+| Consent records | As long as the client | Deleted with the client |
+
+Erasure requests run immediately except data a law requires the company to keep. Export returns all data held about a client. Health companies: booking data is not the medical record.
+
+---
+
+## 15. Implementation phases (TDD plan)
+
+Each phase: write the listed tests first (they fail), then implement until they pass, then meet the definition of done in `AGENTS.md`. Test ids are stable; keep them in test names.
+
+### Phase 0 — Foundations
+
+**Goal:** a runnable, tested skeleton.
+**Build:** `pyproject.toml` with the stack of 4.1; app factory; settings; `/health`; problem+json error handler; request-id middleware; JSON logging; `docker-compose.yml` with PostgreSQL 16; Alembic initialised; `tests/fakes` with `FakeClock` and seeded `RandomSource`; Postgres testcontainer fixture with per-test rollback; CI workflow running ruff, mypy, pytest.
+
+| Test | Behaviour |
+| --- | --- |
+| T-P0-01 | `GET /health` → 200 `{"status":"ok"}`; `GET /ready` → 200 when the database is reachable and migrations are at head, else 503 (DEPLOYMENT.md 10) |
+| T-P0-02 | Unknown route → 404 problem+json with `code = not_found` |
+| T-P0-03 | Alembic `upgrade head` on an empty container database succeeds; `downgrade -1` succeeds |
+| T-P0-04 | `FakeClock` returns the fixed time and advances on demand |
+| T-P0-05 | Generated OpenAPI validates with `openapi-spec-validator` |
+| T-P0-06 | Logs are JSON with `request_id`; the `Authorization` header never appears |
+
+### Phase 1 — Data model and integrity
+
+**Goal:** the full schema of section 11 with constraints, triggers and RLS, plus SQLAlchemy models and repositories.
+
+| Test | Behaviour |
+| --- | --- |
+| T-P1-01 | Overlapping active appointment on a capacity-1 resource is rejected (`exclusion_violation`) |
+| T-P1-02 | Back-to-back `[10:00,10:30)` and `[10:30,11:00)` are both accepted |
+| T-P1-03 | A cancelled appointment frees its slot |
+| T-P1-04 | Capacity-2 resource: two overlapping accepted, third rejected |
+| T-P1-05 | 10 concurrent inserts for one slot: capacity-2 → exactly 2 committed; capacity-1 → exactly 1 |
+| T-P1-06 | `expire_holds()` turns expired holds into `expired`; the slot becomes bookable |
+| T-P1-07 | Check constraints: hold without expiry, cancel without reason, client-less non-waitlist hold → rejected |
+| T-P1-08 | Overlapping schedule blocks for one resource rejected; two resources in one location at overlapping times rejected |
+| T-P1-09 | Overlapping stay rules for one room type rejected |
+| T-P1-10 | Insert and each status change write an `appointment_events` row with actor settings |
+| T-P1-11 | RLS as `app_api`: company B sees 0 rows of A; inserting a row for A is refused; global model rows readable |
+| T-P1-12 | Reference codes match `^APT-[2-9A-HJ-NP-Z]{6}$`, unique per company, regenerated on collision |
+| T-P1-13 | Client needs phone or email; phone must be E.164 |
+
+### Phase 2 — Identity, auth, tenancy and Admin API
+
+**Goal:** Keycloak realms and bootstrap CLI, JWT validation, principals and scopes, platform endpoints, company users, API keys, security events, tenancy context, idempotency, pagination, errors; all Admin endpoints of 10.2.
+**Large phase — implement in three chunks:** (a) auth core T-P2-01–07, T-P2-18–28, T-P2-42–44; (b) platform, users and keys T-P2-29–41; (c) Admin catalogue T-P2-08–17.
+**Testing note:** unit and API tests sign tokens with a locally generated RSA key pair and serve the JWKS through `respx`; the IdP admin API is faked through `IdentityProviderPort`. Only T-P2-43 starts a real Keycloak container.
+
+| Test | Behaviour |
+| --- | --- |
+| T-P2-01 | Missing or malformed credential, invalid JWT or revoked API key → 401 `unauthorized` |
+| T-P2-02 | Key without the route's scope → 403 `insufficient_scope` |
+| T-P2-03 | Company A's token or key cannot read company B's service (404), proven through RLS |
+| T-P2-04 | Created key secret shown once; listings never contain it; only a hash is stored |
+| T-P2-05 | Same `Idempotency-Key` + same body → same response; different body → 422 `idempotency_mismatch` |
+| T-P2-06 | Cursor pagination is stable; `limit` > 200 → 422 |
+| T-P2-07 | `PATCH /company` validates policy fields (e.g. `hold_minutes = 0` → 422) |
+| T-P2-08 | Service rules: interval needs duration; night range needs check-in/out; fee amount and currency together |
+| T-P2-09 | Resource CRUD; capacity ≥ 1 |
+| T-P2-10 | Schedule overlap → 409 `schedule_overlap`; location clash → 409 `location_conflict` |
+| T-P2-11 | Closed exception over active appointments returns them as `affected_appointments` |
+| T-P2-12 | Overlapping stay rule → 409 |
+| T-P2-13 | Template upsert is unique per key, channel, language |
+| T-P2-14 | Webhook URL must be https; signing secret shown once |
+| T-P2-15 | Model registry: company override shadows global; delete restores global |
+| T-P2-16 | Unit: effective policy = service override ?? company default, for every policy field |
+| T-P2-17 | Contract: every Admin response matches the OpenAPI schema |
+| T-P2-18 | Valid `customers` token with one organization and `company_admin` → company principal with scopes `admin`, `staff`, `booking`, `conversation` |
+| T-P2-19 | Expired or not-yet-valid token beyond 60 s leeway → 401 `token_expired` |
+| T-P2-20 | Wrong `iss`, missing `aud` `appointments-api`, or unknown `azp` → 401 |
+| T-P2-21 | `alg: none`, `HS256` signed with the public key, or an algorithm outside the allowlist → 401 |
+| T-P2-22 | Unknown `kid` triggers one JWKS refetch (rate-limited to once a minute); still unknown → 401 |
+| T-P2-23 | ID token or refresh token presented as an access token → 401 |
+| T-P2-24 | `customers` token with no or several organizations, or an unknown organization → 403 `no_company` |
+| T-P2-25 | Platform token gets only `platform`: tenant endpoints → 403 `insufficient_scope`; `app_platform` role cannot select from `appointments` |
+| T-P2-26 | `staff` token can use Staff endpoints and gets 403 on Admin endpoints |
+| T-P2-27 | Suspended company: its tokens and keys → 403 `company_suspended` within the 60 s cache; reactivation restores access |
+| T-P2-28 | Disabled company user → 401 within 60 s although the token is unexpired |
+| T-P2-29 | `bootstrap-platform-admin` creates the first platform admin with update-password and MFA required actions; second run is a no-op; `--additional` adds another |
+| T-P2-30 | `POST /v1/platform/companies` creates the company, the IdP organization and the first admin invitation; duplicate slug → 409; security event written |
+| T-P2-31 | Suspend and reactivate write security events; worker jobs send nothing for a suspended company |
+| T-P2-32 | Platform admins list all companies; company principals calling `/v1/platform/*` → 403 |
+| T-P2-33 | Company admin invites a `staff` user through the IdP; listed as `invited`; first valid token makes them `active` |
+| T-P2-34 | Removing, disabling or demoting the last active `company_admin` → 422 `last_admin` |
+| T-P2-35 | API keys (even with `admin`) calling users, API keys, webhook endpoints, export or erasure → 403 `user_token_required` |
+| T-P2-36 | Key scopes outside the creator's scopes, `platform`, or more than `conversation` on a publishable key → 422 |
+| T-P2-37 | Key format and checksum: malformed or bad-checksum keys rejected without a database query; only the SHA-256 hash stored; secret returned once |
+| T-P2-38 | `expires_at` default 365 days, more than 730 → 422; expired key → 401 `key_expired` |
+| T-P2-39 | Rotation returns a new key; the old key works until the grace period ends, then 401 |
+| T-P2-40 | Publishable key without an allowed `Origin` → 403 `origin_not_allowed`; its rate limit is stricter |
+| T-P2-41 | Security events written for every BR-24 case; companies see only their own; platform sees all |
+| T-P2-42 | `GET /v1/me` returns principal type, company, roles, scopes and expiry for a user token and for an API key |
+| T-P2-43 | Slow: Keycloak testcontainer with `test-realm.json`; a seeded user's real token is accepted end to end (the test realm alone may enable a direct-grant test client) |
+| T-P2-44 | Realm export lint for `platform-realm.json` and `customers-realm.json`: no implicit or direct-access grants, PKCE S256 on public clients, access token ≤ 300 s, refresh rotation on, audience mapper present, MFA required action set, self-registration off |
+
+### Phase 3 — Availability engine
+
+**Goal:** pure slot and stay computation in `domain/slots.py`, exposed by `GET /v1/availability` and `GET /v1/stay-availability`.
+
+| Test | Behaviour |
+| --- | --- |
+| T-P3-01 | Block 09:00–12:00, 30-min service → 6 slots starting 09:00 |
+| T-P3-02 | 10-min buffer → slot starts every 40 min; last slot ends inside the block |
+| T-P3-03 | Closed exception removes overlapping slots; company-wide exception applies to all resources |
+| T-P3-04 | Extra opening adds slots outside blocks |
+| T-P3-05 | Held/booked/confirmed remove slots; cancelled/expired do not |
+| T-P3-06 | Capacity-2 slot stays available until two overlapping active appointments |
+| T-P3-07 | `party_size > seats` excludes the table |
+| T-P3-08 | Slots before now + `min_lead_minutes` or after `max_horizon_days` are excluded |
+| T-P3-09 | Schedule block validity dates are respected |
+| T-P3-10 | DST (29 Mar 2026, 25 Oct 2026, Europe/Bucharest): local wall times kept, UTC correct |
+| T-P3-11 | Property: no slot overlaps an active appointment on a capacity-1 resource; every slot lies inside an opening |
+| T-P3-12 | Nearest first; default limit = `slots_shown`; filters `part_of_day`, `resource_id[]` |
+| T-P3-13 | Empty result carries `none_reason`: `no_capacity`, `outside_booking_window`, `no_resources` |
+| T-P3-14 | Stay search returns rooms free every night; partly booked rooms excluded |
+| T-P3-15 | Stay rules (min/max nights, closed to arrival/departure, advance days) → 422 `stay_rule_violation` |
+| T-P3-16 | Slow-marked: availability for one resource over 60 days < 300 ms p95 on seeded data |
+
+### Phase 4 — Booking API
+
+**Goal:** holds, commit, confirm, cancel, reschedule, client verification, booking policies; state machine module.
+
+| Test | Behaviour |
+| --- | --- |
+| T-P4-01 | Hold → `held`, `hold_expires_at = now + hold_minutes` |
+| T-P4-02 | Hold on a taken slot → 409 `slot_taken` with nearest `alternatives` |
+| T-P4-03 | Commit before expiry → `booked`, fee snapshot copied, reference code returned |
+| T-P4-04 | Commit after expiry → 409 `hold_expired` |
+| T-P4-05 | Missing required booking fields → 422 `missing_fields` |
+| T-P4-06 | Outside booking window → 422 `booking_window` |
+| T-P4-07 | Over per-client limit → 422 `client_limit` |
+| T-P4-08 | Blocked client → 422 `client_restricted` |
+| T-P4-09 | Concurrent holds on one capacity-1 slot → exactly one succeeds |
+| T-P4-10 | OTP: code sent through `FakeMessaging`; identical response for unknown clients; right code → token; 5 wrong → `code_invalid`; expired → `code_expired` |
+| T-P4-11 | Booking-scope reads need the client's token; another client's token → 404 |
+| T-P4-12 | Confirm `booked` → `confirmed`; confirm `cancelled` → 409 `invalid_transition`; stale `If-Match` → 412 |
+| T-P4-13 | Client cancel before cutoff → `cancelled`, reminders cancelled, waitlist hook called; after cutoff → 422 `past_cutoff` + inbox item |
+| T-P4-14 | Staff cancel after cutoff is allowed |
+| T-P4-15 | Reschedule: new `booked` with `rescheduled_from_id`, old `cancelled` (`rescheduled`), atomically; failure leaves the old one untouched |
+| T-P4-16 | Releasing a hold → `expired`, slot free |
+| T-P4-17 | Every transition writes an audit event with actor and channel |
+| T-P4-18 | Commit with a repeated `Idempotency-Key` returns the same appointment |
+| T-P4-19 | Unit: every allowed transition of 5.2 succeeds; forbidden samples raise `invalid_transition` |
+
+### Phase 5 — Notifications, reminders, inbound callbacks, webhooks
+
+**Goal:** notification service with templates and fallback; worker with reminder, deadline and hold-expiry jobs; Flow B; Twilio/Brevo adapters behind ports; outgoing webhooks.
+
+| Test | Behaviour |
+| --- | --- |
+| T-P5-01 | Templates render placeholders; times in company zone with zone name; sensitive services use generic wording on SMS |
+| T-P5-02 | Confirmation goes to the preferred channel with consent; no consent → next channel; none → no send, logged |
+| T-P5-03 | Send failure falls back WhatsApp → SMS → email |
+| T-P5-04 | Status callback `failed` triggers fallback; `delivered` updates the row |
+| T-P5-05 | Booking creates one reminder per offset; past offsets skipped |
+| T-P5-06 | Quiet-hour shifting, both branches of BR-09 |
+| T-P5-07 | Two workers: each due reminder sent exactly once |
+| T-P5-08 | Confirm by button, keyword `1`, or free text (classify with `FakeChatModel`) → `confirmed` + thanks |
+| T-P5-09 | Cancel reply → Flow C cancel; reschedule reply → reschedule conversation |
+| T-P5-10 | Unclear twice → stays `booked` + inbox `unclear_reply` |
+| T-P5-11 | Replies after start time are not confirmations |
+| T-P5-12 | Several upcoming appointments → system asks which |
+| T-P5-13 | Deadline: `auto_cancel` → cancelled (`auto_deadline`), notified, waitlist hook; `keep_unconfirmed` → inbox `unconfirmed` |
+| T-P5-14 | Hold-expiry job releases expired holds |
+| T-P5-15 | Valid Twilio signature accepted, invalid → 403; Brevo token checked |
+| T-P5-16 | Webhooks: HMAC verifies in test; retry with backoff on 5xx; `dead` after 8 attempts; manual retry requeues; same event id across attempts |
+| T-P5-17 | Staff alerts reach inbox email and staff WhatsApp, SMS as fallback |
+| T-P5-18 | Daily agenda job sends next day's list |
+
+### Phase 6 — Staff API and no-show policy
+
+**Goal:** agenda, outcomes, payment status, no-show evaluation and restrictions, inbox.
+
+| Test | Behaviour |
+| --- | --- |
+| T-P6-01 | Agenda groups the day's appointments by resource with statuses |
+| T-P6-02 | Outcome before start → 422 `not_yet_started`; second marking → 422 `already_marked`; valid marks set `completed` / `no_show` |
+| T-P6-03 | `outcome_missing=true` lists past unmarked `booked`/`confirmed` |
+| T-P6-04 | Payment status update; `partly_paid` requires an amount |
+| T-P6-05 | No-show count over the window; prepaid exempt; late cancellations count only when enabled |
+| T-P6-06 | Actions: count 1 → warning in next greeting; 2 → one active booking max; 4 → `client_restricted` at session start and booking |
+| T-P6-07 | Restriction lifts when the count drops below the threshold (clock advanced) |
+| T-P6-08 | Staff clear a restriction and reclassify a no-show |
+| T-P6-09 | Inbox list and close; `inbox_item.created` webhook fired |
+| T-P6-10 | Events endpoint returns the audit trail in order |
+
+### Phase 7 — Waitlist
+
+**Goal:** Flow D with all offer modes.
+
+| Test | Behaviour |
+| --- | --- |
+| T-P7-01 | Join; over limit → 422 `waitlist_limit`; leave → `withdrawn` |
+| T-P7-02 | A freed slot finds entries matching service, resource, range, preferred times, party size |
+| T-P7-03 | `waitlist_first` creates a client-less hold lasting the offer window (near vs far) |
+| T-P7-04 | Offer modes: sequential → 1, batch → `batch_size`, broadcast → all; in priority order |
+| T-P7-05 | First accept → `booked` with that client; entry `fulfilled`; other offers `taken` and notified; their entries back to `waiting` |
+| T-P7-06 | Concurrent accepts → exactly one booking |
+| T-P7-07 | Declines/timeouts move to next entries; none left → hold released, slot public |
+| T-P7-08 | At most `max_offers_per_entry_per_day` offers per entry |
+| T-P7-09 | Entry expires at the end of its range and the client is told |
+| T-P7-10 | Offers respect consent and quiet hours |
+
+### Phase 8 — Conversation graph and model layer
+
+**Goal:** model registry and factory, LangGraph graph of 12.1, Conversation API, WhatsApp inbound channel.
+
+| Test | Behaviour |
+| --- | --- |
+| T-P8-01 | Registry resolution; factory builds models for `anthropic`, `openai_compatible` (with `base_url`), `ollama` without network calls |
+| T-P8-02 | `understand_message`: valid output parsed; invalid once → retry with error; invalid twice → escalation model used |
+| T-P8-03 | "mâine după-amiază" and "tomorrow afternoon" resolve to the right range in the company zone (fixed clock) |
+| T-P8-04 | Service matched by fuzzy name in Romanian and English; ambiguity → list |
+| T-P8-05 | Flow A happy path through `/v1/sessions` with `FakeChatModel`: book → slots → pick → summary → confirm → `booked` + notification |
+| T-P8-06 | A1: no availability → waitlist offered and joined |
+| T-P8-07 | A2: slot lost at commit → alternatives shown |
+| T-P8-08 | A4: answers come only from FAQ content passed to the node |
+| T-P8-09 | A5: three unrecognised turns → inbox `not_understood`, session `handed_off` |
+| T-P8-10 | A6: idle timeout releases the hold |
+| T-P8-11 | A7: existing appointment shown with keep / reschedule / book another |
+| T-P8-12 | Inbound WhatsApp starts or continues a session; reminder replies route to Flow B |
+| T-P8-13 | Romanian in → Romanian out; a pivot language calls the translate node in and out |
+| T-P8-14 | Model inputs never contain OTP codes or `sensitive` field values |
+| T-P8-15 | `max_turns_per_session` reached → handoff |
+| T-P8-16 | Session resumes after restart from the Postgres checkpoint (new graph instance, same thread id) |
+| T-P8-17 | Opt-in `-m eval`: ≥ 50 cases per language (ro, en) for `understand_message` and `classify_reply`; reports accuracy, tokens and cost per model |
+
+### Phase 9 — Observability, retention, GDPR, templates
+
+| Test | Behaviour |
+| --- | --- |
+| T-P9-01 | One trace span per graph node with model, tokens, cost (fake exporter) |
+| T-P9-02 | Log scan: no phone numbers, emails or message text |
+| T-P9-03 | Retention job applies every row of section 14 (fixed clock) |
+| T-P9-04 | Export returns all client data; erasure removes/anonymises and is idempotent |
+| T-P9-05 | Template translation job creates unapproved drafts per language |
+| T-P9-06 | Langfuse added to `docker-compose.yml`; traces visible locally (manual check documented) |
+
+### Phase 10 — Hardening and release
+
+**Also:** the Phase 10 deployment work and `T-D-xx` tests of `DEPLOYMENT.md` 19.2. Earlier phases pick up the deployment items listed there.
+
+| Test | Behaviour |
+| --- | --- |
+| T-P10-01 | Schemathesis run against the app: no 5xx, all responses match the schema |
+| T-P10-02 | Load test (locust or k6) at the baseline volume meets section 13 targets |
+| T-P10-03 | `pip-audit` and `bandit` clean; no secrets in the repository |
+| T-P10-04 | Docker images build; `docker compose up` runs migrations and passes health checks |
+
+Deliverables: deployment guide (EU hosting), runbook (jobs, dead letters, key rotation), environment variable reference.
+
+---
+
+## 16. Traceability: rules → phases
+
+| Rule / flow | Phases (tests) |
+| --- | --- |
+| BR-01, BR-02, BR-05 | P1 (01–05), P3 (01–07, 11–13) |
+| BR-03 | P3 (08), P4 (06) |
+| BR-04 | P1 (01–06), P4 (01–04, 09, 16) |
+| BR-06 | P3 (10), P5 (01) |
+| BR-07 | P4 (10–11) |
+| BR-08 | P4 (07) |
+| BR-09 | P5 (05–07) |
+| BR-10 | P5 (13) |
+| BR-11 | P4 (13–14) |
+| BR-12 | P5 (02), P7 (10) |
+| BR-13 | P8 (13), P9 (05) |
+| BR-14 | P4 (03), P6 (04) |
+| BR-15 | P4 (08), P6 (02–08) |
+| BR-16 | P7 (all) |
+| BR-17 | P3 (14–15) |
+| BR-18 | P1 (08), P2 (10) |
+| Flow A | P8 (05–11) |
+| Flow B | P5 (08–13) |
+| Flow C | P4 (13–15), P5 (09) |
+| Flow D | P7 (all) |
+| BR-19 | P2 (25, 29, 32) |
+| BR-20 | P2 (27, 30, 31) |
+| BR-21 | P2 (43, 44) |
+| BR-22 | P2 (18–28) |
+| BR-23 | P2 (04, 35–40) |
+| BR-24 | P2 (41) |
+| Flow E | P2 (29–34, 42) |
+| Tenant isolation | P1 (11), P2 (03, 24, 25) |
+
+---
+
+## 17. Out of scope for v1
+
+- Any user interface (admin, staff, client chat widget); they will be built later on this API.
+- Payment processing; only payment status reported by the company.
+- Recurring appointments.
+- Appointments needing two resources at once (doctor and separate cabinet).
+- Voice channels.
+- Single sign-on with a company's own identity provider (federation per organization) and SCIM user provisioning; Keycloak Organizations supports both later.
+- Platform admin access to a tenant's business data (audited support access).
+- OAuth client-credentials tokens for API clients; API keys cover v1.

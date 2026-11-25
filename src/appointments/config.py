@@ -12,3 +12,5 @@ class Settings(BaseSettings):
     app_env: Literal["local", "ci", "staging", "production"] = "local"
     database_url: str = Field(min_length=1)
     log_level: str = "INFO"
+    # /ready answers 503 this long after SIGTERM before shutdown starts.
+    shutdown_drain_seconds: float = Field(default=10.0, ge=0)

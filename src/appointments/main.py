@@ -11,7 +11,7 @@ from appointments.api.openapi import install_openapi
 from appointments.config import Settings
 from appointments.db.migrations import expected_heads
 from appointments.db.session import create_engine
-from appointments.lifecycle import PROCESS_DRAIN, DrainState
+from appointments.lifecycle import PROCESS_DRAIN, DrainState, install_sigterm_drain
 from appointments.observability.logging import configure_logging
 
 
@@ -23,9 +23,11 @@ def create_app(settings: Settings | None = None, drain: DrainState | None = None
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # The engine belongs to the serving event loop; it connects lazily.
         app.state.engine = create_engine(settings.database_url)
+        restore_sigterm = install_sigterm_drain(app.state.drain, settings.shutdown_drain_seconds)
         try:
             yield
         finally:
+            restore_sigterm()
             await app.state.engine.dispose()
 
     app = FastAPI(

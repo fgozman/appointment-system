@@ -1,0 +1,7 @@
+# gitleaks configuration (T-D-13). Default rules plus the allowlist below.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "SOPS files hold only ciphertext; tests/deploy/test_secrets.py verifies that."
+paths = ['''^deploy/secrets/[^/]+\.sops\.yaml$''']

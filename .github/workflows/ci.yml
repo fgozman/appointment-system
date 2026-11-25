@@ -1,0 +1,67 @@
+# Every push and pull request (DEPLOYMENT.md 12).
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_FROZEN: "1"
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # gitleaks scans the full history
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.0"
+          enable-cache: true
+      - name: Install
+        run: uv sync --python 3.12
+      - name: Lint
+        run: uv run ruff check . && uv run ruff format --check .
+      - name: Type check
+        run: uv run mypy src tests alembic scripts
+      - name: Tests with coverage gate (testcontainers; no slow, eval or docker)
+        run: >-
+          uv run pytest -m "not slow and not eval and not docker"
+          --cov=src --cov-report=term-missing --cov-report=xml --cov-fail-under=90
+      - name: Secret scan (gitleaks)
+        run: >-
+          docker run --rm --network none -v "$PWD:/repo:ro" "$GITLEAKS_IMAGE"
+          git /repo --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1
+      - name: OpenAPI generate and validate
+        run: uv run python scripts/export_openapi.py openapi.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openapi
+          path: openapi.json
+
+  deploy-checks:
+    # Deployment verification tests that build or run images (T-D-01, T-D-05, T-D-13).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.0"
+          enable-cache: true
+      - name: Install
+        run: uv sync --python 3.12
+      - name: Deployment tests
+        run: uv run pytest tests/deploy -m "not eval"

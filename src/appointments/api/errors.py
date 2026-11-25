@@ -41,6 +41,7 @@ _CODE_BY_STATUS = {
     412: "version_mismatch",
     422: "invalid_request",
     429: "rate_limited",
+    500: "internal_error",
 }
 
 
@@ -91,7 +92,7 @@ async def _validation_error(request: Request, exc: RequestValidationError) -> JS
 
 def internal_error_response(request: Request) -> JSONResponse:
     """500 problem without internals; the request middleware logs the cause."""
-    return problem_response(request, 500, None)
+    return problem_response(request, 500, "internal_error")
 
 
 def install_error_handlers(app: FastAPI) -> None:

@@ -54,6 +54,7 @@ def test_T_P0_02_unhandled_error_is_500_problem_json_without_internals(
     assert response.status_code == 500
     assert response.headers["content-type"] == "application/problem+json"
     assert response.json()["title"] == "Internal Server Error"
+    assert response.json()["code"] == "internal_error"
     assert "internal detail" not in response.text
 
 

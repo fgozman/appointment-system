@@ -466,7 +466,7 @@ Delivery: each send creates a `notifications` row (`queued → sent → delivere
 
 ### 10.3 Error codes
 
-`invalid_request`, `unauthorized`, `insufficient_scope`, `not_found`, `invalid_transition`, `version_mismatch`, `idempotency_mismatch`, `slot_taken`, `hold_expired`, `booking_window`, `client_limit`, `client_restricted`, `missing_fields`, `past_cutoff`, `offer_taken`, `offer_expired`, `waitlist_limit`, `schedule_overlap`, `location_conflict`, `stay_rule_violation`, `code_invalid`, `code_expired`, `not_yet_started`, `already_marked`, `session_closed`, `rate_limited`, `token_expired`, `key_expired`, `user_token_required`, `company_suspended`, `no_company`, `last_admin`, `origin_not_allowed`.
+`invalid_request`, `unauthorized`, `insufficient_scope`, `not_found`, `invalid_transition`, `version_mismatch`, `idempotency_mismatch`, `slot_taken`, `hold_expired`, `booking_window`, `client_limit`, `client_restricted`, `missing_fields`, `past_cutoff`, `offer_taken`, `offer_expired`, `waitlist_limit`, `schedule_overlap`, `location_conflict`, `stay_rule_violation`, `code_invalid`, `code_expired`, `not_yet_started`, `already_marked`, `session_closed`, `rate_limited`, `token_expired`, `key_expired`, `user_token_required`, `company_suspended`, `no_company`, `last_admin`, `origin_not_allowed`, `internal_error` (any unexpected server failure; 500, no internal details in the body).
 
 ### 10.4 Authentication and authorization
 

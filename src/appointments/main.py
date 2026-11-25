@@ -12,6 +12,8 @@ from appointments.api import (
     health,
     locations,
     me,
+    message_templates,
+    model_registry,
     platform,
     resources,
     schedules,
@@ -20,6 +22,7 @@ from appointments.api import (
     services,
     stay_rules,
     users,
+    webhooks,
 )
 from appointments.api.errors import PROBLEM_RESPONSES, install_error_handlers
 from appointments.api.middleware import RequestContextMiddleware
@@ -90,6 +93,9 @@ def create_app(
         schedules,
         stay_rules,
         faq,
+        message_templates,
+        webhooks,
+        model_registry,
     ):
         app.include_router(module.router)
     return app

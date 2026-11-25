@@ -41,6 +41,8 @@ class Settings(IdentityProviderSettings):
     # Requests per minute per API key, counted per API process (SPEC 10.1, T-P2-40).
     api_key_rate_limit_per_minute: int = Field(default=600, ge=1)
     publishable_key_rate_limit_per_minute: int = Field(default=60, ge=1)
+    # Base64 of 32 bytes; encrypts webhook signing secrets at rest (from SOPS).
+    webhook_secret_encryption_key: str | None = None
 
     oidc_audience: str = "appointments-api"
     oidc_allowed_algs: str = "RS256,ES256"

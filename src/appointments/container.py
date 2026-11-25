@@ -12,6 +12,7 @@ from appointments.adapters.system_random import SystemRandomSource
 from appointments.auth.resolver import CredentialResolver, KeyRateLimits
 from appointments.auth.tokens import AccessTokenValidator, RealmConfig
 from appointments.config import Settings, realm_of
+from appointments.crypto import SecretBox
 from appointments.db.database import Database, EngineDatabase
 from appointments.ports.clock import Clock
 from appointments.ports.identity_provider import IdentityProviderPort
@@ -33,6 +34,7 @@ class Services:
     database: Database
     resolver: CredentialResolver
     identity_provider: IdentityProviderPort
+    secret_box: SecretBox | None = None  # None: webhook endpoints cannot be created
 
 
 def jwks_url(issuer: str) -> str:
@@ -85,5 +87,10 @@ def build_services(
             platform_realm=realm_of(settings.oidc_platform_issuer),
             customers_realm=realm_of(settings.oidc_customers_issuer),
             clock=clock,
+        ),
+        secret_box=(
+            SecretBox.from_base64(settings.webhook_secret_encryption_key)
+            if settings.webhook_secret_encryption_key
+            else None
         ),
     )

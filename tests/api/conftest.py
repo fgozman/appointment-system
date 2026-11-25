@@ -49,6 +49,7 @@ def client(settings: Settings) -> Iterator[TestClient]:
 
 
 NOW = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
+WEBHOOK_KEY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="  # test-only 32-byte key
 
 
 def bearer(credential: str) -> dict[str, str]:
@@ -99,6 +100,7 @@ def auth_settings() -> Settings:
         database_url=UNREACHABLE_DB,
         oidc_platform_issuer=PLATFORM_ISSUER,
         oidc_customers_issuer=CUSTOMERS_ISSUER,
+        webhook_secret_encryption_key=WEBHOOK_KEY,
     )
 
 

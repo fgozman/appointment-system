@@ -38,12 +38,16 @@ uv run pytest -m "not slow"          # fast loop
 uv run pytest -m eval                # opt-in: real model evaluations, never in CI
 uv run pytest --cov=src --cov-report=term-missing
 uv run ruff check . && uv run ruff format --check .
-uv run mypy src                      # strict
+uv run mypy src                      # strict (CI: uv run mypy src tests alembic scripts)
 uv run uvicorn appointments.main:app --reload
+uv run pytest -m docker              # deployment tests that build/run images (T-D-01, T-D-13 gitleaks)
+uv run python scripts/export_openapi.py openapi.json   # generate + validate the OpenAPI document
+docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse HEAD) -t appointments:dev .
 ```
 
 Key environment variables: `DATABASE_URL`, `OIDC_PLATFORM_ISSUER`, `OIDC_CUSTOMERS_ISSUER`, `OIDC_AUDIENCE` (`appointments-api`),
-`OIDC_ALLOWED_ALGS` (`RS256,ES256`), `KEYCLOAK_ADMIN_URL`, `KEYCLOAK_ADMIN_CLIENT_ID`, `KEYCLOAK_ADMIN_CLIENT_SECRET`.
+`OIDC_ALLOWED_ALGS` (`RS256,ES256`), `KEYCLOAK_ADMIN_URL`, `KEYCLOAK_ADMIN_CLIENT_ID`, `KEYCLOAK_ADMIN_CLIENT_SECRET`,
+`APP_ENV` (`local`), `LOG_LEVEL` (`INFO`), `SHUTDOWN_DRAIN_SECONDS` (`10`, `/ready` answers 503 this long after SIGTERM).
 
 When you add a command or an environment variable, add it here and to `README.md`.
 

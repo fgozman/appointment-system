@@ -194,6 +194,7 @@ Every third-party image is pinned to an exact version and digest in compose file
 | `WEBHOOK_SECRET_ENCRYPTION_KEY` | 32-byte key for encrypting webhook signing secrets | Yes |
 | `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | private URL on ops-vm | Yes (secret key) |
 | `LOG_LEVEL` | `INFO` | No |
+| `SHUTDOWN_DRAIN_SECONDS` | `10` (drain period after `SIGTERM`, section 10) | No |
 | `PUBLIC_BASE_URL` | `https://api.<domain>` (links in messages) | No |
 
 The app refuses to start in `production` if: `MODEL_PROVIDER` is the direct Anthropic API, any required variable is missing, or `OIDC_*` issuers are not HTTPS.
@@ -282,7 +283,7 @@ Keycloak and Langfuse each use their own role, limited to their database.
 - **Staging:** Caddy with automatic certificates provides the same rules in `deploy/caddy/Caddyfile`.
 - **Graceful shutdown:** on `SIGTERM` the API's `/ready` returns 503 for 10 s (load balancer drains it), then in-flight requests finish (max 30 s) before exit.
 
-The API exposes two endpoints for this: `/health` (process alive, no dependencies) and `/ready` (database reachable, migrations at head, not draining). `/ready` is added in Phase 0 alongside `/health`.
+The API exposes two endpoints for this: `/health` (process alive, no dependencies) and `/ready` (database reachable, migrations at head, not draining). `/ready` is added in Phase 0 alongside `/health`. Both are probes, not API errors: `/health` returns 200 `{"status":"ok"}`; `/ready` returns 200 `{"status":"ok"}` or 503 `{"status":"not_ready","reason":"draining"|"database_unreachable"|"migrations_behind"}`. The app wraps the server's `SIGTERM` handler during its lifespan, so draining works with any number of uvicorn workers.
 
 ---
 
@@ -448,7 +449,7 @@ docs/runbooks/                   # R-01 … R-10
 
 ### 19.1 Tests
 
-Deployment tests live in `tests/deploy/` (Python/pytest where possible, shell where necessary) and run in CI unless marked `staging` (run by the release pipeline against staging) or `drill` (scheduled).
+Deployment tests live in `tests/deploy/` (Python/pytest where possible, shell where necessary) and run in CI unless marked `staging` (run by the release pipeline against staging) or `drill` (scheduled). Tests that build or run images are marked `docker` and run in the `deploy-checks` job of `ci.yml`.
 
 | Test | Behaviour |
 | --- | --- |

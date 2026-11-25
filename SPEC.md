@@ -99,7 +99,7 @@ Supported domains (all configured, not coded separately):
 | Component | Choice |
 | --- | --- |
 | Language | Python 3.12, managed with `uv` |
-| Web API | FastAPI, Pydantic v2; OpenAPI 3.1 generated from code |
+| Web API | FastAPI, Pydantic v2, `uvicorn`; OpenAPI 3.1 generated from code, validated with `openapi-spec-validator` |
 | Database | PostgreSQL 16; SQLAlchemy 2 (async, `asyncpg`); Alembic migrations |
 | Identity provider | Keycloak 26 or later, self-hosted in the EU, its own PostgreSQL database; Organizations feature enabled. The API is an OAuth 2.0 resource server only: never build a custom authorization server |
 | Token validation | `PyJWT[crypto]` with a cached JWKS client; Keycloak admin REST API through `httpx` behind `IdentityProviderPort` |
@@ -359,7 +359,8 @@ Delivery: each send creates a `notifications` row (`queued → sent → delivere
 - Scopes: `platform` (platform admins only), `admin`, `staff`, `booking`, `conversation` (company principals).
 - Tenancy: the principal's company id is set per transaction with `SET LOCAL app.company_id = '<uuid>'` (row-level security, section 11.4). Platform routes run as a separate database role without tenant data access.
 - Client token: `X-Client-Token` for client-facing actions on existing appointments (BR-07).
-- Errors: `application/problem+json` (RFC 9457) with a machine-readable `code` (codes listed in 10.3).
+- Errors: `application/problem+json` (RFC 9457) with a machine-readable `code` (codes listed in 10.3). `type` is `about:blank`; `title` is the HTTP reason phrase; `instance` is the request path. Request validation errors (422) and unsupported methods (405) use `invalid_request`; validation errors list `errors[]` (`loc`, `msg`, `type`) and never echo input values.
+- Request id: every response carries `X-Request-ID`. A client-supplied value matching `^[A-Za-z0-9._-]{1,64}$` is reused, otherwise a new one is generated; every log line of the request carries it as `request_id`.
 - Idempotency: creating POSTs accept `Idempotency-Key` (UUID). Same key + same body within 24 h returns the stored response; same key + different body → 422 `idempotency_mismatch`.
 - Concurrency: appointments carry `version`; mutating calls accept `If-Match: <version>`; mismatch → 412.
 - Pagination: `cursor` + `limit` (default 50, max 200) → `next_cursor`.
@@ -688,7 +689,7 @@ Each phase: write the listed tests first (they fail), then implement until they 
 ### Phase 0 — Foundations
 
 **Goal:** a runnable, tested skeleton.
-**Build:** `pyproject.toml` with the stack of 4.1; app factory; settings; `/health`; problem+json error handler; request-id middleware; JSON logging; `docker-compose.yml` with PostgreSQL 16; Alembic initialised; `tests/fakes` with `FakeClock` and seeded `RandomSource`; Postgres testcontainer fixture with per-test rollback; CI workflow running ruff, mypy, pytest.
+**Build:** `pyproject.toml` with the stack of 4.1; app factory; settings; `/health` and `/ready`; problem+json error handler; request-id middleware; JSON logging; `docker-compose.yml` with PostgreSQL 16 (the root file `include`s `deploy/compose/compose.dev.yml`, DEPLOYMENT.md 18); Alembic initialised with the first migration `0001` creating the `btree_gist` and `citext` extensions; `tests/fakes` with `FakeClock` and seeded `RandomSource`; Postgres testcontainer fixture with per-test rollback; CI workflow running ruff, mypy, pytest.
 
 | Test | Behaviour |
 | --- | --- |

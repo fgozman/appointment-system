@@ -22,6 +22,7 @@ curl localhost:8000/ready                 # 200 when the database is reachable a
 uv run pytest                             # all tests except eval (testcontainers starts its own Postgres)
 uv run pytest -m "not slow"               # fast loop
 uv run pytest -m docker                   # deployment tests that build or run images
+uv run pytest -m slow                     # slow tests, e.g. T-P2-43 against a real Keycloak container
 uv run pytest -m eval                     # opt-in real model evaluations, never in CI
 uv run pytest --cov=src --cov-report=term-missing
 uv run ruff check . && uv run ruff format --check .
@@ -38,8 +39,15 @@ docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse
 | `APP_ENV` | `local` | `local`, `ci`, `staging`, `production` |
 | `LOG_LEVEL` | `INFO` | Root log level; logs are JSON on stdout |
 | `SHUTDOWN_DRAIN_SECONDS` | `10` | After SIGTERM, `/ready` answers 503 this long before shutdown starts |
+| `OIDC_PLATFORM_ISSUER` | `http://localhost:8080/realms/platform` | Exact `iss` of platform admin tokens (HTTPS outside `local`) |
+| `OIDC_CUSTOMERS_ISSUER` | `http://localhost:8080/realms/customers` | Exact `iss` of company user tokens |
+| `OIDC_AUDIENCE` | `appointments-api` | Required entry in `aud` |
+| `OIDC_ALLOWED_ALGS` | `RS256,ES256` | Accepted token algorithms; asymmetric only (`none`/`HS*` refused at startup) |
+| `OIDC_PLATFORM_CLIENTS` | `platform-console,appointments-cli` | Accepted `azp` values in the platform realm |
+| `OIDC_CUSTOMERS_CLIENTS` | `admin-console,appointments-cli` | Accepted `azp` values in the customers realm |
 
-Further variables (OIDC, Keycloak, Twilio, Brevo, models, Langfuse) arrive with later phases; see DEPLOYMENT.md 6.1.
+Signing keys are fetched from `<issuer>/protocol/openid-connect/certs` and cached for 10 minutes.
+Further variables (Keycloak admin, Twilio, Brevo, models, Langfuse) arrive with later phases; see DEPLOYMENT.md 6.1.
 
 ## Operations endpoints
 
@@ -49,12 +57,20 @@ Further variables (OIDC, Keycloak, Twilio, Brevo, models, Langfuse) arrive with 
 - Every response carries `X-Request-ID` (a valid incoming value is reused); errors are
   `application/problem+json` (RFC 9457) with a `code` from SPEC.md 10.3.
 
+## Authentication
+
+`Authorization: Bearer <credential>`: a Keycloak access token (people) or an API key starting with
+`apk_` (API clients); see SPEC.md 10.4. `GET /v1/me` shows the resolved principal. Realm exports live
+in `deploy/keycloak/` (`platform-realm.json`, `customers-realm.json`, and `test-realm.json` for local
+and CI use only); `tests/deploy/test_realm_lint.py` lints them.
+
 ## Database
 
 Migrations create the full schema (SPEC 11), row-level security and the roles `app_api`,
 `app_jobs` (BYPASSRLS), `app_platform` and `app_readonly` as `NOLOGIN` (DEPLOYMENT.md 7.2).
 Provisioning grants `LOGIN` and passwords outside git, e.g. `ALTER ROLE app_api LOGIN PASSWORD '…'`.
 The API must connect as `app_api` (not the owner) for row-level security to apply.
+Migration `0005` adds `SECURITY DEFINER` auth lookups (executable only by `app_api`) and `idempotency_keys`.
 
 ## Container image
 

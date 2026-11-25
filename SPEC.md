@@ -361,9 +361,9 @@ Delivery: each send creates a `notifications` row (`queued → sent → delivere
 - Client token: `X-Client-Token` for client-facing actions on existing appointments (BR-07).
 - Errors: `application/problem+json` (RFC 9457) with a machine-readable `code` (codes listed in 10.3). `type` is `about:blank`; `title` is the HTTP reason phrase; `instance` is the request path. Request validation errors (422) and unsupported methods (405) use `invalid_request`; validation errors list `errors[]` (`loc`, `msg`, `type`) and never echo input values.
 - Request id: every response carries `X-Request-ID`. A client-supplied value matching `^[A-Za-z0-9._-]{1,64}$` is reused, otherwise a new one is generated; every log line of the request carries it as `request_id`.
-- Idempotency: creating POSTs accept `Idempotency-Key` (UUID). Same key + same body within 24 h returns the stored response; same key + different body → 422 `idempotency_mismatch`.
+- Idempotency: creating POSTs accept `Idempotency-Key` (UUID). Same key + same body within 24 h returns the stored response; same key + different body → 422 `idempotency_mismatch`. Keys are scoped to the principal's company; reusing a key on another method or path is also a mismatch; bodies are compared after parsing (formatting and key order do not matter); requests that fail are not stored; after 24 h the key is free again. Stored in `idempotency_keys` (11.2).
 - Concurrency: appointments carry `version`; mutating calls accept `If-Match: <version>`; mismatch → 412.
-- Pagination: `cursor` + `limit` (default 50, max 200) → `next_cursor`.
+- Pagination: `cursor` + `limit` (default 50, 1–200, else 422 `invalid_request`) → `{items, next_cursor}`. Cursors are opaque (keyset on the list's sort order, so pages stay stable under inserts); a malformed cursor → 422 `invalid_request`; `next_cursor` is null on the last page.
 - Times: RFC 3339 with offset; responses include `time_zone` where relevant.
 - Rate limits: per key and per client phone for OTP; 429 with `Retry-After`.
 
@@ -400,7 +400,7 @@ Delivery: each send creates a `notifications` row (`queued → sent → delivere
 
 | Method & path | Purpose |
 | --- | --- |
-| `GET/PATCH /v1/company` | Settings and policy defaults |
+| `GET/PATCH /v1/company` | Settings and policy defaults. PATCH: fields left out stay unchanged; only `inbox_email` and `staff_whatsapp_e164` may be set to null; `no_show_policy`, `waitlist_policy`, `retention_policy` are replaced whole; name, slug and status change only through the platform API |
 | `GET/POST /v1/service-categories`, `PATCH/DELETE /v1/service-categories/{id}` | Categories (GET also booking, conversation) |
 | `GET/POST /v1/services`, `GET/PATCH/DELETE /v1/services/{id}` | Services (GET also booking, conversation; DELETE deactivates) |
 | `GET/PUT /v1/services/{id}/resources` | Resources delivering a service (GET also booking, conversation) |
@@ -482,14 +482,14 @@ Both realms: an audience mapper adds `appointments-api` to `aud`; access token l
 **Access token validation** (every request with a JWT; any failure → 401 `unauthorized`, or `token_expired`):
 
 1. Parse the header without trusting it. `alg` must be in the configured allowlist (`RS256`, `ES256`); reject `none` and every `HS*`.
-2. Verify the signature with the key whose `kid` matches, from the issuer's JWKS. Cache JWKS for 10 min; on an unknown `kid`, refetch at most once per minute.
+2. Verify the signature with the key whose `kid` matches, from the issuer's JWKS (`<issuer>/protocol/openid-connect/certs`); the key's algorithm must equal the header `alg`. Cache JWKS for 10 min; on an unknown `kid`, refetch at most once per minute. If the IdP is unreachable, cached keys stay in use.
 3. `iss` equals one of the two configured issuers exactly; it decides the principal type (platform or company user).
-4. `aud` contains `appointments-api`; `azp` is one of the realm's allowed clients.
+4. `aud` contains `appointments-api`; `azp` is one of the realm's allowed clients (`OIDC_PLATFORM_CLIENTS`, `OIDC_CUSTOMERS_CLIENTS`; defaults are the realm's public clients of the table above).
 5. `exp`, `nbf`, `iat` checked with at most 60 s leeway.
 6. Token kind: the payload `typ` must be `Bearer` (Keycloak access token); ID tokens and refresh tokens are refused.
-7. Required claims: `sub`; for the `customers` realm exactly one entry in `organization`, mapped to a company through `companies.idp_organization_id` (none or several → 403 `no_company`).
+7. Required claims: `sub`; for the `customers` realm exactly one entry in `organization`, mapped to a company through `companies.idp_organization_id` (none, several, or unknown → 403 `no_company`). The realm's organization mapper has *add organization id* on, so the claim is `{"<alias>": {"id": "<organization id>"}}`; the alias-only list form carries no id and is refused.
 8. Roles from `realm_access.roles`: `platform_admin` → scope `platform`; `company_admin` → `admin`, `staff`, `booking`, `conversation`; `staff` → `staff`.
-9. Status check (cached at most 60 s): company `active` (else 403 `company_suspended`) and company user not disabled (else 401). The first valid token of an invited user marks them `active` and records `last_seen_at`.
+9. Status check (cached at most 60 s): company `active` (else 403 `company_suspended`) and company user not disabled (else 401). A subject with no `company_users` row in that company → 401 (deny by default). The first valid token of an invited user marks them `active` and records `last_seen_at` (refreshed at most once per cache period). API keys are looked up on every request, so a suspended company's keys are refused at once.
 
 **API keys:**
 
@@ -546,6 +546,7 @@ PostgreSQL 16, extensions `btree_gist`, `citext`. UUID primary keys (`gen_random
 | `messages` | `session_id`, `role`, `content`, `external_id`, `created_at` |
 | `faq_entries` | `question`, `answer`, `language` |
 | `message_templates` | `key`, `channel`, `language`, `subject`, `body`, `whatsapp_template_name`, `approved`; unique (company, key, channel, language) |
+| `idempotency_keys` | `company_id`, `key` uuid, `method`, `path`, `request_hash` (SHA-256 of the canonical JSON body), `response_status`, `response_body` jsonb, `created_at` (from the injected clock); unique (`company_id`, `key`) |
 | `notifications` | `client_id`, `appointment_id`, `waitlist_offer_id`, `template_key`, `channel`, `language`, `recipient`, `status`, `provider_message_id` (unique when set), `error`, timestamps |
 | `inbox_items` | `kind` (`handoff`, `unconfirmed`, `unclear_reply`, `past_cutoff`, `not_understood`), `status`, `client_id`, `appointment_id`, `session_id`, `summary`, `closed_at`, `closed_by_type`, `closed_by_id`, `close_note` |
 
@@ -600,6 +601,8 @@ Also: check constraints (held ⇒ `hold_expires_at` and `hold_purpose` set; clie
 Enable RLS on every tenant table with policy `company_id = current_setting('app.company_id', true)::uuid` (USING and WITH CHECK). `companies` filters on `id`. `model_registry` allows reading global rows (`company_id IS NULL`). The API connects as `app_api` (no BYPASSRLS); the worker uses `app_jobs` (BYPASSRLS) and sets `app.company_id` per job anyway. Platform routes use `app_platform`, which has privileges only on `companies`, `company_users` and `security_events` and none on tenant business tables. `security_events` RLS lets a company read rows with its own `company_id`. Tests must prove cross-tenant reads return nothing and writes are refused.
 
 Policies read `NULLIF(current_setting('app.company_id', true), '')::uuid`, so a transaction without tenant context sees no rows. `app_platform` has a `USING (true)` policy on its three tables (it works across companies). `app_api` may only `SELECT, UPDATE` its own `companies` row, only `SELECT` `appointment_events`, and only `SELECT, INSERT` `client_consents` (append-only). Roles are created by migration `0002` as `NOLOGIN`; provisioning grants `LOGIN` and passwords. Downgrading revokes privileges but keeps the cluster-wide roles.
+
+**Auth lookups before tenant context** (migration `0005`). The company is only known after the credential is resolved, but RLS hides every tenant row until `app.company_id` is set. Three `SECURITY DEFINER` functions (fixed `search_path`, `EXECUTE` granted only to `app_api`) answer exactly what authentication needs: `auth_company_by_organization(org_id)` → company id and status; `auth_company_user(company_id, idp_subject, seen_at)` → user id, status, roles, marking an invited user `active` and recording `last_seen_at` (disabled users are untouched); `auth_api_key(key_id)` → the key record and its company's status.
 
 ---
 
@@ -748,7 +751,7 @@ Each phase: write the listed tests first (they fail), then implement until they 
 ### Phase 2 — Identity, auth, tenancy and Admin API
 
 **Goal:** Keycloak realms and bootstrap CLI, JWT validation, principals and scopes, platform endpoints, company users, API keys, security events, tenancy context, idempotency, pagination, errors; all Admin endpoints of 10.2.
-**Large phase — implement in three chunks:** (a) auth core T-P2-01–07, T-P2-18–28, T-P2-42–44; (b) platform, users and keys T-P2-29–41; (c) Admin catalogue T-P2-08–17.
+**Large phase — implement in three chunks:** (a) auth core T-P2-01–03, T-P2-05–07, T-P2-18–28, T-P2-42–44; (b) platform, users and keys T-P2-04, T-P2-29–41; (c) Admin catalogue T-P2-08–17. Chunk (a) also builds the endpoints its tests need: `GET /v1/me`, `GET/PATCH /v1/company`, `GET/POST /v1/service-categories`, `GET /v1/services/{id}`, `GET /v1/resources` (chunk (c) completes the catalogue). T-P2-04 moves to (b) because it needs `POST /v1/api-keys`. Realm files are built in (a) (T-P2-43/44); Keycloak in `compose.dev.yml`, `keycloak-config-cli` and T-D-06 in (c).
 **Testing note:** unit and API tests sign tokens with a locally generated RSA key pair and serve the JWKS through `respx`; the IdP admin API is faked through `IdentityProviderPort`. Only T-P2-43 starts a real Keycloak container.
 
 | Test | Behaviour |

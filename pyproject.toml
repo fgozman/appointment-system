@@ -94,6 +94,7 @@ markers = [
 [tool.coverage.run]
 source = ["src/appointments"]
 branch = true
+concurrency = ["greenlet", "thread"]
 
 [tool.coverage.report]
 show_missing = true

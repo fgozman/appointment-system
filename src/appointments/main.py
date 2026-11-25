@@ -5,7 +5,7 @@ from typing import Any
 import httpx
 from fastapi import FastAPI
 
-from appointments.api import company, health, me, resources, service_categories
+from appointments.api import company, health, me, resources, service_categories, services
 from appointments.api.errors import PROBLEM_RESPONSES, install_error_handlers
 from appointments.api.middleware import RequestContextMiddleware
 from appointments.api.openapi import install_openapi
@@ -54,7 +54,7 @@ def create_app(
     install_openapi(app)
     app.add_middleware(RequestContextMiddleware)
     app.include_router(health.router)
-    for module in (me, company, service_categories, resources):
+    for module in (me, company, service_categories, services, resources):
         app.include_router(module.router)
     return app
 

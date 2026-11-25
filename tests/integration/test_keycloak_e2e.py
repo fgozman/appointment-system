@@ -95,3 +95,31 @@ async def test_T_P2_43_real_keycloak_token_is_accepted_end_to_end(
     assert me["company_id"] == str(company)
     assert me["roles"] == ["company_admin"]
     assert me["scopes"] == ["admin", "booking", "conversation", "staff"]
+
+
+async def test_T_P2_43_keycloak_admin_adapter_against_real_keycloak(keycloak_url: str) -> None:
+    """The service account's least-privilege roles suffice for the adapter's calls.
+
+    Invitation emails need SMTP, which the container lacks; they are covered with respx."""
+    from appointments.adapters.keycloak_admin import KeycloakAdmin
+
+    async with httpx.AsyncClient() as http:
+        admin = KeycloakAdmin(
+            http,
+            base_url=keycloak_url,
+            client_id="appointments-admin",
+            client_secret="test-only-admin-secret",
+            platform_realm="test",
+            customers_realm="test",
+            clock=SystemClock(),
+        )
+        org_id = await admin.create_organization("Beta Desk", "beta-desk")
+        assert org_id
+
+        token = _password_token(keycloak_url)
+        user_id = jwt.decode(token, options={"verify_signature": False})["sub"]
+        await admin.set_roles(user_id, ["company_admin", "staff"])
+        await admin.set_roles(user_id, ["company_admin"])
+        await admin.disable_user(user_id)
+        await admin.enable_user(user_id)
+        assert await admin.list_platform_admins() == []

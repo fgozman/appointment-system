@@ -74,9 +74,7 @@ class KeycloakAdmin:
         missing = [name for name in sorted(wanted) if name not in current_app]
         extra = [role for name, role in current_app.items() if name not in wanted]
         if missing:
-            await self._call(
-                "POST", realm, path, json=[await self._role(realm, n) for n in missing]
-            )
+            await self._add_roles(realm, user_id, missing)
         if extra:
             await self._call(
                 "DELETE", realm, path, json=[{"id": r["id"], "name": r["name"]} for r in extra]
@@ -103,8 +101,18 @@ class KeycloakAdmin:
         return user_id
 
     async def list_platform_admins(self) -> list[IdpUser]:
-        response = await self._call("GET", self._platform, "/roles/platform_admin/users")
-        return [IdpUser(u["id"], u.get("email", "")) for u in response.json()]
+        """The platform realm holds only operators (BR-19), so listing its users and checking
+        their roles stays small and needs only `view-users` (role member lists need
+        `view-realm`)."""
+        realm = self._platform
+        users = (await self._call("GET", realm, "/users", params={"max": "1000"})).json()
+        admins = []
+        for user in users:
+            path = f"/users/{user['id']}/role-mappings/realm/composite"
+            roles = {r["name"] for r in (await self._call("GET", realm, path)).json()}
+            if "platform_admin" in roles:
+                admins.append(IdpUser(user["id"], user.get("email", "")))
+        return admins
 
     # --- helpers ------------------------------------------------------------------------
 
@@ -126,13 +134,19 @@ class KeycloakAdmin:
         return str(users[0]["id"])
 
     async def _add_roles(self, realm: str, user_id: str, roles: Sequence[str]) -> None:
-        if roles:
-            body = [await self._role(realm, name) for name in roles]
-            await self._call("POST", realm, f"/users/{user_id}/role-mappings/realm", json=body)
-
-    async def _role(self, realm: str, name: str) -> dict[str, str]:
-        role = (await self._call("GET", realm, f"/roles/{name}")).json()
-        return {"id": role["id"], "name": role["name"]}
+        """Roles are looked up among those the service account may map to this user, which
+        needs only `manage-users` (reading `/roles/{name}` would need `view-realm`)."""
+        if not roles:
+            return
+        path = f"/users/{user_id}/role-mappings/realm"
+        available = {
+            r["name"]: r for r in (await self._call("GET", realm, f"{path}/available")).json()
+        }
+        missing = [name for name in roles if name not in available]
+        if missing:
+            raise IdentityProviderError(f"roles not assignable: {', '.join(missing)}")
+        body = [{"id": available[n]["id"], "name": n} for n in roles]
+        await self._call("POST", realm, path, json=body)
 
     async def _token(self, realm: str) -> str:
         cached = self._tokens.get(realm)

@@ -170,3 +170,38 @@ def test_T_P2_44_only_the_test_realm_may_enable_direct_grants() -> None:
     assert test_realm["realm"] == "test"
     direct = [c["clientId"] for c in test_realm["clients"] if c.get("directAccessGrantsEnabled")]
     assert direct == ["test-client"]
+
+
+ADMIN_CLIENT_ROLES = {
+    "platform-realm.json": {"manage-users", "view-users", "query-users"},
+    "customers-realm.json": {
+        "manage-users",
+        "view-users",
+        "query-users",
+        "manage-organizations",
+        "view-organizations",
+    },
+}
+
+
+@pytest.mark.parametrize("file", sorted(ADMIN_CLIENT_ROLES))
+def test_T_P2_44_admin_service_account_is_confidential_and_least_privilege(file: str) -> None:
+    realm = _realm(file)
+    (client,) = [c for c in realm["clients"] if c["clientId"] == "appointments-admin"]
+    assert client["publicClient"] is False
+    assert client["serviceAccountsEnabled"] is True
+    assert client["standardFlowEnabled"] is False
+    assert client["attributes"]["oauth2.device.authorization.grant.enabled"] == "false"
+    assert "secret" not in client  # set per environment from SOPS, never in git
+    # Keycloak 26.8+: admin API tokens need the `kc-admin-api` scope and its audience mapper.
+    assert "kc-admin-api" in client["defaultClientScopes"]
+    admin_scope = _scopes(realm)["kc-admin-api"]
+    assert _mappers(admin_scope, "oidc-admin-api-audience-mapper")
+    assert _mappers(client, "oidc-usermodel-client-role-mapper")
+    (account,) = [
+        u for u in realm.get("users", []) if u.get("serviceAccountClientId") == "appointments-admin"
+    ]
+    assert set(account["clientRoles"]["realm-management"]) == ADMIN_CLIENT_ROLES[file]
+    assert account.get("realmRoles", []) == []
+    # Only the service account: people are never managed through realm files.
+    assert [u["username"] for u in realm["users"]] == ["service-account-appointments-admin"]

@@ -53,10 +53,14 @@ def _created(location: str) -> httpx.Response:
 
 
 def _roles(router: respx.MockRouter, realm: str) -> None:
-    for name in ("company_admin", "staff", "platform_admin"):
-        router.get(f"{ADMIN}/{realm}/roles/{name}").mock(
-            return_value=httpx.Response(200, json={"id": f"role-{name}", "name": name})
-        )
+    """Roles the service account may map (no `view-realm` needed, Keycloak 26.8+)."""
+    available = [
+        {"id": f"role-{name}", "name": name, "composite": False}
+        for name in ("company_admin", "staff", "platform_admin")
+    ]
+    router.get(url__regex=rf"{ADMIN}/{realm}/users/[^/]+/role-mappings/realm/available").mock(
+        return_value=httpx.Response(200, json=available)
+    )
 
 
 def test_T_P2_29_adapter_implements_the_port(admin: KeycloakAdmin) -> None:
@@ -214,11 +218,25 @@ async def test_T_P2_29_create_platform_admin_requires_password_and_mfa(
 
 
 async def test_T_P2_29_list_platform_admins(admin: KeycloakAdmin, router: respx.MockRouter) -> None:
-    router.get(f"{ADMIN}/platform/roles/platform_admin/users").mock(
-        return_value=httpx.Response(200, json=[{"id": "p-1", "email": "ops@example.eu"}])
+    """Needs only view-users: list the realm's users, keep those holding platform_admin."""
+    users = router.get(f"{ADMIN}/platform/users").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {"id": "p-1", "email": "ops@example.eu"},
+                {"id": "p-2", "email": "pending@example.eu"},
+            ],
+        )
+    )
+    router.get(f"{ADMIN}/platform/users/p-1/role-mappings/realm/composite").mock(
+        return_value=httpx.Response(200, json=[{"id": "r", "name": "platform_admin"}])
+    )
+    router.get(f"{ADMIN}/platform/users/p-2/role-mappings/realm/composite").mock(
+        return_value=httpx.Response(200, json=[{"id": "d", "name": "default-roles-platform"}])
     )
     admins = await admin.list_platform_admins()
     assert [(a.id, a.email) for a in admins] == [("p-1", "ops@example.eu")]
+    assert users.calls.last.request.url.params["max"] == "1000"
 
 
 async def test_T_P2_30_errors_raise_identity_provider_error_without_secrets(

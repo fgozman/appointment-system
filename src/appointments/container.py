@@ -6,13 +6,15 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from appointments.adapters.http_jwks import HttpJwksSource
+from appointments.adapters.keycloak_admin import KeycloakAdmin
 from appointments.adapters.system_clock import SystemClock
 from appointments.adapters.system_random import SystemRandomSource
 from appointments.auth.resolver import CredentialResolver
 from appointments.auth.tokens import AccessTokenValidator, RealmConfig
-from appointments.config import Settings
+from appointments.config import Settings, realm_of
 from appointments.db.database import Database, EngineDatabase
 from appointments.ports.clock import Clock
+from appointments.ports.identity_provider import IdentityProviderPort
 from appointments.ports.random import RandomSource
 
 
@@ -21,6 +23,7 @@ class AppOverrides:
     clock: Clock | None = None
     random: RandomSource | None = None
     database: Database | None = None
+    identity_provider: IdentityProviderPort | None = None
 
 
 @dataclass(frozen=True)
@@ -29,6 +32,7 @@ class Services:
     random: RandomSource
     database: Database
     resolver: CredentialResolver
+    identity_provider: IdentityProviderPort
 
 
 def jwks_url(issuer: str) -> str:
@@ -37,10 +41,14 @@ def jwks_url(issuer: str) -> str:
 
 
 def build_services(
-    settings: Settings, engine: AsyncEngine, http: httpx.AsyncClient, overrides: AppOverrides
+    settings: Settings,
+    engine: AsyncEngine,
+    http: httpx.AsyncClient,
+    overrides: AppOverrides,
+    platform_engine: AsyncEngine | None = None,
 ) -> Services:
     clock = overrides.clock or SystemClock()
-    database = overrides.database or EngineDatabase(engine)
+    database = overrides.database or EngineDatabase(engine, platform_engine)
 
     def realm(name: str, issuer: str, clients: frozenset[str]) -> RealmConfig:
         jwks = HttpJwksSource(http, jwks_url(issuer), clock)
@@ -60,4 +68,14 @@ def build_services(
         random=overrides.random or SystemRandomSource(),
         database=database,
         resolver=CredentialResolver(validator, database, clock),
+        identity_provider=overrides.identity_provider
+        or KeycloakAdmin(
+            http,
+            base_url=settings.keycloak_admin_url,
+            client_id=settings.keycloak_admin_client_id,
+            client_secret=settings.keycloak_admin_client_secret,
+            platform_realm=realm_of(settings.oidc_platform_issuer),
+            customers_realm=realm_of(settings.oidc_customers_issuer),
+            clock=clock,
+        ),
     )

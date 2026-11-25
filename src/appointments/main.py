@@ -5,7 +5,16 @@ from typing import Any
 import httpx
 from fastapi import FastAPI
 
-from appointments.api import company, health, me, resources, service_categories, services
+from appointments.api import (
+    company,
+    health,
+    me,
+    platform,
+    resources,
+    security_events,
+    service_categories,
+    services,
+)
 from appointments.api.errors import PROBLEM_RESPONSES, install_error_handlers
 from appointments.api.middleware import RequestContextMiddleware
 from appointments.api.openapi import install_openapi
@@ -29,9 +38,14 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # The engine belongs to the serving event loop; it connects lazily.
         app.state.engine = create_engine(settings.database_url)
+        platform_engine = (
+            create_engine(settings.platform_database_url)
+            if settings.platform_database_url
+            else None
+        )
         http = httpx.AsyncClient()
         app.state.services = build_services(
-            settings, app.state.engine, http, overrides or AppOverrides()
+            settings, app.state.engine, http, overrides or AppOverrides(), platform_engine
         )
         restore_sigterm = install_sigterm_drain(app.state.drain, settings.shutdown_drain_seconds)
         try:
@@ -39,6 +53,8 @@ def create_app(
         finally:
             restore_sigterm()
             await http.aclose()
+            if platform_engine is not None:
+                await platform_engine.dispose()
             await app.state.engine.dispose()
 
     app = FastAPI(
@@ -54,7 +70,15 @@ def create_app(
     install_openapi(app)
     app.add_middleware(RequestContextMiddleware)
     app.include_router(health.router)
-    for module in (me, company, service_categories, services, resources):
+    for module in (
+        me,
+        platform,
+        security_events,
+        company,
+        service_categories,
+        services,
+        resources,
+    ):
         app.include_router(module.router)
     return app
 

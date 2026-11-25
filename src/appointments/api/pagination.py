@@ -9,6 +9,7 @@ import binascii
 import json
 import uuid
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import Query
@@ -50,6 +51,11 @@ def decode_cursor(cursor: str | None, types: tuple[type, ...]) -> tuple[Any, ...
 def _convert(target: type, value: Any) -> Any:
     if target is uuid.UUID:
         return uuid.UUID(value)
+    if target is datetime:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            raise ValueError("expected an offset")
+        return parsed
     if target is int and (isinstance(value, bool) or not isinstance(value, int)):
         raise ValueError("expected an integer")
     if target is str and not isinstance(value, str):

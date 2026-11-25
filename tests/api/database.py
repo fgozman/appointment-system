@@ -21,17 +21,16 @@ _CLEAR = text(
 
 
 class SharedConnectionDatabase:
-    def __init__(self, conn: AsyncConnection, role: str = "app_api") -> None:
+    def __init__(self, conn: AsyncConnection) -> None:
         self._conn = conn
-        self._role = role
         self.transactions = 0
 
     @asynccontextmanager
-    async def _savepoint(self) -> AsyncIterator[AsyncConnection]:
+    async def _savepoint(self, role: str = "app_api") -> AsyncIterator[AsyncConnection]:
         self.transactions += 1
         savepoint = await self._conn.begin_nested()
         try:
-            await self._conn.execute(text(f"SET LOCAL ROLE {self._role}"))
+            await self._conn.execute(text(f"SET LOCAL ROLE {role}"))
             yield self._conn
         except BaseException:
             await savepoint.rollback()  # also undoes SET LOCAL
@@ -43,6 +42,9 @@ class SharedConnectionDatabase:
 
     def auth(self) -> AbstractAsyncContextManager[AsyncConnection]:
         return self._savepoint()
+
+    def platform(self) -> AbstractAsyncContextManager[AsyncConnection]:
+        return self._savepoint("app_platform")
 
     @asynccontextmanager
     async def tenant(

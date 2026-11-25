@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from appointments.auth.errors import AccessDenied, AuthenticationFailed
+from appointments.errors import AppError
 
 PROBLEM_JSON = "application/problem+json"
 
@@ -92,26 +93,10 @@ async def _validation_error(request: Request, exc: RequestValidationError) -> JS
     )
 
 
-class ApiError(Exception):
-    """A business error answered as problem+json with a SPEC 10.3 code."""
-
-    def __init__(
-        self,
-        status: int,
-        code: str,
-        detail: str | None = None,
-        extra: dict[str, Any] | None = None,
-        headers: dict[str, str] | None = None,
-    ) -> None:
-        super().__init__(code)
-        self.status = status
-        self.code = code
-        self.detail = detail
-        self.extra = extra
-        self.headers = headers
+ApiError = AppError  # services raise AppError; the API answers it
 
 
-async def _api_error(request: Request, exc: ApiError) -> JSONResponse:
+async def _api_error(request: Request, exc: AppError) -> JSONResponse:
     return problem_response(request, exc.status, exc.code, exc.detail, exc.extra, exc.headers)
 
 

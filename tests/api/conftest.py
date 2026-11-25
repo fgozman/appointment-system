@@ -25,6 +25,7 @@ from tests.auth.tokens import (
     organization,
 )
 from tests.fakes.clock import FakeClock
+from tests.fakes.identity_provider import FakeIdentityProvider
 from tests.fakes.random import FakeRandomSource
 from tests.integration import factories
 
@@ -51,6 +52,22 @@ NOW = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
 
 def bearer(credential: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {credential}"}
+
+
+async def security_events(conn: AsyncConnection, event_type: str | None = None) -> list[Any]:
+    """Security events in creation order, read as the test superuser (no RLS)."""
+    from sqlalchemy import text
+
+    query = "SELECT * FROM security_events"
+    if event_type:
+        query += " WHERE event_type = :t"
+    rows = await conn.execute(text(query + " ORDER BY created_at, id"), {"t": event_type})
+    return list(rows)
+
+
+@pytest.fixture
+def platform_headers(tokens: TokenFactory) -> dict[str, str]:
+    return bearer(tokens.make_token("platform", ("platform_admin",), sub="ops-admin-1"))
 
 
 @pytest.fixture
@@ -85,13 +102,24 @@ def auth_settings() -> Settings:
 
 
 @pytest.fixture
+def idp() -> FakeIdentityProvider:
+    return FakeIdentityProvider()
+
+
+@pytest.fixture
 async def api(
     auth_settings: Settings,
     clock: FakeClock,
     database: SharedConnectionDatabase,
     jwks: JwksServer,
+    idp: FakeIdentityProvider,
 ) -> AsyncIterator[httpx.AsyncClient]:
-    overrides = AppOverrides(clock=clock, random=FakeRandomSource(seed=11), database=database)
+    overrides = AppOverrides(
+        clock=clock,
+        random=FakeRandomSource(seed=11),
+        database=database,
+        identity_provider=idp,
+    )
     async with running(create_app(auth_settings, overrides=overrides)) as client:
         yield client
 

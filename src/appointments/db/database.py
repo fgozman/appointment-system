@@ -21,12 +21,22 @@ class Database(Protocol):
         """A transaction with `app.company_id` (and the actor) set; commits on success."""
         ...
 
+    def platform(self) -> AbstractAsyncContextManager[AsyncConnection]:
+        """A transaction as `app_platform`: companies, company users, security events only."""
+        ...
+
 
 class EngineDatabase:
-    """Production `Database` over the `app_api` engine."""
+    """Production `Database` over the `app_api` and `app_platform` engines."""
 
-    def __init__(self, engine: AsyncEngine) -> None:
+    def __init__(self, engine: AsyncEngine, platform_engine: AsyncEngine | None = None) -> None:
         self._engine = engine
+        self._platform_engine = platform_engine or engine
+
+    @asynccontextmanager
+    async def platform(self) -> AsyncIterator[AsyncConnection]:
+        async with self._platform_engine.begin() as conn:
+            yield conn
 
     @asynccontextmanager
     async def auth(self) -> AsyncIterator[AsyncConnection]:

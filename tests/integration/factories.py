@@ -3,7 +3,7 @@
 import itertools
 import json
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -119,3 +119,44 @@ async def insert_appointment(
     )
     assert isinstance(row_id, uuid.UUID)
     return row_id
+
+
+async def create_company_user(
+    conn: AsyncConnection,
+    company_id: uuid.UUID,
+    roles: tuple[str, ...] = ("company_admin",),
+    **values: Any,
+) -> uuid.UUID:
+    values.setdefault("idp_subject", str(uuid.uuid4()))
+    values.setdefault("email", f"user-{uuid.uuid4().hex[:8]}@example.eu")
+    values.setdefault("status", "active")
+    return await _insert(
+        conn, "company_users", {"company_id": company_id, "roles": list(roles), **values}
+    )
+
+
+async def create_api_key(
+    conn: AsyncConnection,
+    company_id: uuid.UUID,
+    created_by: uuid.UUID,
+    key_id: str,
+    key_hash: bytes,
+    scopes: tuple[str, ...] = ("admin",),
+    expires_at: datetime | None = None,
+    **values: Any,
+) -> uuid.UUID:
+    return await _insert(
+        conn,
+        "api_keys",
+        {
+            "company_id": company_id,
+            "name": values.pop("name", "Test key"),
+            "kind": values.pop("kind", "secret"),
+            "key_id": key_id,
+            "key_hash": key_hash,
+            "scopes": list(scopes),
+            "expires_at": expires_at or datetime(2099, 1, 1, tzinfo=UTC),
+            "created_by": created_by,
+            **values,
+        },
+    )

@@ -249,6 +249,26 @@ class ApiKey(Base):
     created_at: Mapped[datetime] = _created()
 
 
+class IdempotencyKey(Base):
+    """Stored response of a creating POST (SPEC 10.1 idempotency)."""
+
+    __tablename__ = "idempotency_keys"
+    __table_args__ = (
+        UniqueConstraint("company_id", "key"),
+        Index("idempotency_keys_created_at", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _id()
+    company_id: Mapped[uuid.UUID] = _company()
+    key: Mapped[uuid.UUID]
+    method: Mapped[str]
+    path: Mapped[str]
+    request_hash: Mapped[bytes]
+    response_status: Mapped[int]
+    response_body: Mapped[dict[str, Any]]
+    created_at: Mapped[datetime]
+
+
 class WebhookEndpoint(Base):
     __tablename__ = "webhook_endpoints"
     __table_args__ = (UniqueConstraint("company_id", "id"),)

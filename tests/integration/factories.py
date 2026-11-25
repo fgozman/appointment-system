@@ -3,7 +3,7 @@
 import itertools
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -160,3 +160,89 @@ async def create_api_key(
             **values,
         },
     )
+
+
+async def link_service_resource(
+    conn: AsyncConnection, company_id: uuid.UUID, service_id: uuid.UUID, resource_id: uuid.UUID
+) -> None:
+    await conn.execute(
+        text(
+            "INSERT INTO service_resources (company_id, service_id, resource_id) "
+            "VALUES (:c, :s, :r)"
+        ),
+        {"c": company_id, "s": service_id, "r": resource_id},
+    )
+
+
+async def create_schedule_block(
+    conn: AsyncConnection,
+    company_id: uuid.UUID,
+    resource_id: uuid.UUID,
+    weekday: int,
+    start_minute: int,
+    end_minute: int,
+    valid_from: date,
+    valid_to: date | None = None,
+    location_id: uuid.UUID | None = None,
+) -> uuid.UUID:
+    """`valid_to` is inclusive; None means open-ended."""
+    row_id = await conn.scalar(
+        text(
+            "INSERT INTO schedule_blocks (company_id, resource_id, weekday, minutes, valid, "
+            "location_id) VALUES (:c, :r, :w, int4range(:a, :b), daterange(:f, :t, '[]'), :l) "
+            "RETURNING id"
+        ),
+        {
+            "c": company_id,
+            "r": resource_id,
+            "w": weekday,
+            "a": start_minute,
+            "b": end_minute,
+            "f": valid_from,
+            "t": valid_to,
+            "l": location_id,
+        },
+    )
+    assert isinstance(row_id, uuid.UUID)
+    return row_id
+
+
+async def create_schedule_exception(
+    conn: AsyncConnection,
+    company_id: uuid.UUID,
+    kind: str,
+    start: datetime,
+    end: datetime,
+    resource_id: uuid.UUID | None = None,
+) -> uuid.UUID:
+    row_id = await conn.scalar(
+        text(
+            "INSERT INTO schedule_exceptions (company_id, resource_id, kind, period) "
+            "VALUES (:c, :r, :k, tstzrange(:s, :e, '[)')) RETURNING id"
+        ),
+        {"c": company_id, "r": resource_id, "k": kind, "s": start, "e": end},
+    )
+    assert isinstance(row_id, uuid.UUID)
+    return row_id
+
+
+async def create_stay_rule(
+    conn: AsyncConnection,
+    company_id: uuid.UUID,
+    room_type: str,
+    date_from: date,
+    date_to: date,
+    **values: Any,
+) -> uuid.UUID:
+    """Arrival dates `date_from`..`date_to`, both inclusive."""
+    extra = "".join(f", {k}" for k in values)
+    params = "".join(f", :{k}" for k in values)
+    row_id = await conn.scalar(
+        text(
+            f"INSERT INTO stay_rules (company_id, room_type, dates{extra}) "
+            f"VALUES (:c, :rt, daterange(:f, :t, '[]'){params}) RETURNING id"
+        ),
+        {"c": company_id, "rt": room_type, "f": date_from, "t": date_to, **values},
+    )
+    assert isinstance(row_id, uuid.UUID)
+    return row_id

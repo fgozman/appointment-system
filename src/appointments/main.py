@@ -7,6 +7,7 @@ from fastapi import FastAPI
 
 from appointments.api import (
     api_keys,
+    availability,
     company,
     faq,
     health,
@@ -96,6 +97,7 @@ def create_app(
         message_templates,
         webhooks,
         model_registry,
+        availability,
     ):
         app.include_router(module.router)
     return app

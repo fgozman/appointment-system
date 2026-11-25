@@ -4,6 +4,7 @@ Times are timezone-aware; weekly blocks are wall-clock times in the company time
 """
 
 import uuid
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -93,12 +94,23 @@ def overlaps(a_start: datetime, a_end: datetime, b_start: datetime, b_end: datet
     return a_start < b_end and b_start < a_end
 
 
-def has_room(
-    capacity: int, busy: Sequence[Busy], start: datetime, end: datetime, now: datetime
-) -> bool:
-    """BR-02: fewer overlapping active appointments than capacity (as the trigger counts)."""
-    taken = sum(1 for b in busy if is_active(b, now) and overlaps(start, end, b.start, b.end))
-    return taken < capacity
+class Occupancy:
+    """Active appointments of one resource, indexed by start for fast overlap counts."""
+
+    def __init__(self, capacity: int, busy: Sequence[Busy], now: datetime) -> None:
+        active = sorted((b.start, b.end) for b in busy if is_active(b, now))
+        self._capacity = capacity
+        self._starts = [start for start, _ in active]
+        self._periods = active
+        self._longest = max((e - s for s, e in active), default=timedelta(0))
+
+    def has_room(self, start: datetime, end: datetime) -> bool:
+        """BR-02: fewer overlapping active appointments than capacity (as the trigger
+        counts). Only appointments starting in (start - longest, end) can overlap."""
+        first = bisect_right(self._starts, start - self._longest)
+        last = bisect_left(self._starts, end)
+        taken = sum(1 for s, e in self._periods[first:last] if overlaps(start, end, s, e))
+        return taken < self._capacity
 
 
 def part_of_day(local_start: datetime) -> PartOfDay:
@@ -152,6 +164,7 @@ def find_slots(resources: Sequence[ResourceSchedule], request: SlotRequest) -> S
 def _resource_slots(resource: ResourceSchedule, request: SlotRequest) -> Iterator[Slot]:
     duration = timedelta(minutes=request.duration_minutes)
     step = duration + timedelta(minutes=request.buffer_minutes)
+    occupancy = Occupancy(resource.capacity, resource.busy, request.now)
     for start, end, location_id in _openings(resource, request):
         moment = start
         while moment + duration <= end:
@@ -159,7 +172,7 @@ def _resource_slots(resource: ResourceSchedule, request: SlotRequest) -> Iterato
             if (
                 _in_window(moment, request)
                 and _open(resource, moment, slot_end)
-                and has_room(resource.capacity, resource.busy, moment, slot_end, request.now)
+                and occupancy.has_room(moment, slot_end)
             ):
                 yield Slot(moment, slot_end, resource.resource_id, resource.name, location_id)
             moment += step
@@ -397,4 +410,4 @@ def _apply_stay_rules(
 def _room_free(room: Room, start: datetime, end: datetime, now: datetime) -> bool:
     if any(overlaps(start, end, c_start, c_end) for c_start, c_end in room.closures):
         return False
-    return has_room(room.capacity, room.busy, start, end, now)
+    return Occupancy(room.capacity, room.busy, now).has_room(start, end)

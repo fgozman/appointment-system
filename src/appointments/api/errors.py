@@ -9,6 +9,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from appointments.auth.errors import AccessDenied, AuthenticationFailed
+
 PROBLEM_JSON = "application/problem+json"
 
 
@@ -90,6 +92,39 @@ async def _validation_error(request: Request, exc: RequestValidationError) -> JS
     )
 
 
+class ApiError(Exception):
+    """A business error answered as problem+json with a SPEC 10.3 code."""
+
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        detail: str | None = None,
+        extra: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(code)
+        self.status = status
+        self.code = code
+        self.detail = detail
+        self.extra = extra
+        self.headers = headers
+
+
+async def _api_error(request: Request, exc: ApiError) -> JSONResponse:
+    return problem_response(request, exc.status, exc.code, exc.detail, exc.extra, exc.headers)
+
+
+async def _authentication_failed(request: Request, exc: AuthenticationFailed) -> JSONResponse:
+    presented = "authorization" in request.headers
+    challenge = 'Bearer error="invalid_token"' if presented else "Bearer"
+    return problem_response(request, 401, exc.code, headers={"WWW-Authenticate": challenge})
+
+
+async def _access_denied(request: Request, exc: AccessDenied) -> JSONResponse:
+    return problem_response(request, 403, exc.code)
+
+
 def internal_error_response(request: Request) -> JSONResponse:
     """500 problem without internals; the request middleware logs the cause."""
     return problem_response(request, 500, "internal_error")
@@ -98,3 +133,6 @@ def internal_error_response(request: Request) -> JSONResponse:
 def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, _http_exception)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, _validation_error)  # type: ignore[arg-type]
+    app.add_exception_handler(ApiError, _api_error)  # type: ignore[arg-type]
+    app.add_exception_handler(AuthenticationFailed, _authentication_failed)  # type: ignore[arg-type]
+    app.add_exception_handler(AccessDenied, _access_denied)  # type: ignore[arg-type]

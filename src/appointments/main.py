@@ -2,20 +2,26 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import httpx
 from fastapi import FastAPI
 
-from appointments.api import health
+from appointments.api import company, health, me, resources, service_categories
 from appointments.api.errors import PROBLEM_RESPONSES, install_error_handlers
 from appointments.api.middleware import RequestContextMiddleware
 from appointments.api.openapi import install_openapi
 from appointments.config import Settings
+from appointments.container import AppOverrides, build_services
 from appointments.db.migrations import expected_heads
 from appointments.db.session import create_engine
 from appointments.lifecycle import PROCESS_DRAIN, DrainState, install_sigterm_drain
 from appointments.observability.logging import configure_logging
 
 
-def create_app(settings: Settings | None = None, drain: DrainState | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    drain: DrainState | None = None,
+    overrides: AppOverrides | None = None,
+) -> FastAPI:
     settings = settings or Settings()  # read from the environment
     configure_logging(settings.log_level)
 
@@ -23,11 +29,16 @@ def create_app(settings: Settings | None = None, drain: DrainState | None = None
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # The engine belongs to the serving event loop; it connects lazily.
         app.state.engine = create_engine(settings.database_url)
+        http = httpx.AsyncClient()
+        app.state.services = build_services(
+            settings, app.state.engine, http, overrides or AppOverrides()
+        )
         restore_sigterm = install_sigterm_drain(app.state.drain, settings.shutdown_drain_seconds)
         try:
             yield
         finally:
             restore_sigterm()
+            await http.aclose()
             await app.state.engine.dispose()
 
     app = FastAPI(
@@ -43,6 +54,8 @@ def create_app(settings: Settings | None = None, drain: DrainState | None = None
     install_openapi(app)
     app.add_middleware(RequestContextMiddleware)
     app.include_router(health.router)
+    for module in (me, company, service_categories, resources):
+        app.include_router(module.router)
     return app
 
 

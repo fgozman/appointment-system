@@ -31,6 +31,7 @@ Never write production code without a failing test that needs it.
 ```bash
 uv sync                              # install
 docker compose up -d postgres keycloak   # local database and identity provider (realms from deploy/keycloak/)
+docker compose --profile config run --rm keycloak-config   # re-apply realm files (keycloak-config-cli, reverts drift)
 uv run alembic upgrade head          # migrate
 uv run appointments bootstrap-platform-admin --email ops@example.eu   # first platform super admin (once)
 uv run pytest                        # all tests (testcontainers starts its own Postgres)
@@ -48,7 +49,7 @@ docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse
 
 Key environment variables: `DATABASE_URL`, `OIDC_PLATFORM_ISSUER`, `OIDC_CUSTOMERS_ISSUER`, `OIDC_AUDIENCE` (`appointments-api`),
 `OIDC_ALLOWED_ALGS` (`RS256,ES256`), `OIDC_PLATFORM_CLIENTS` (`platform-console,appointments-cli`), `OIDC_CUSTOMERS_CLIENTS` (`admin-console,appointments-cli`), `KEYCLOAK_ADMIN_URL`, `KEYCLOAK_ADMIN_CLIENT_ID`, `KEYCLOAK_ADMIN_CLIENT_SECRET`,
-`PLATFORM_DATABASE_URL` (`app_platform` connection; unset → `DATABASE_URL`, local only), `API_KEY_RATE_LIMIT_PER_MINUTE` (`600`), `PUBLISHABLE_KEY_RATE_LIMIT_PER_MINUTE` (`60`), `APP_ENV` (`local`), `LOG_LEVEL` (`INFO`), `SHUTDOWN_DRAIN_SECONDS` (`10`, `/ready` answers 503 this long after SIGTERM).
+`PLATFORM_DATABASE_URL` (`app_platform` connection; unset → `DATABASE_URL`, local only), `API_KEY_RATE_LIMIT_PER_MINUTE` (`600`), `PUBLISHABLE_KEY_RATE_LIMIT_PER_MINUTE` (`60`), `WEBHOOK_SECRET_ENCRYPTION_KEY` (base64 of 32 bytes, from SOPS), `APP_ENV` (`local`), `LOG_LEVEL` (`INFO`), `SHUTDOWN_DRAIN_SECONDS` (`10`, `/ready` answers 503 this long after SIGTERM).
 
 When you add a command or an environment variable, add it here and to `README.md`.
 

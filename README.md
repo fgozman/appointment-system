@@ -8,7 +8,8 @@ working rules in [`AGENTS.md`](AGENTS.md).
 
 ```bash
 uv sync                                   # install (Python 3.12)
-docker compose up -d postgres             # PostgreSQL 16 on 127.0.0.1:5432 (deploy/compose/compose.dev.yml)
+docker compose up -d postgres keycloak    # PostgreSQL 16 on 127.0.0.1:5432, Keycloak on 127.0.0.1:8080 (admin/admin, local only)
+docker compose --profile config run --rm keycloak-config   # re-apply deploy/keycloak/*-realm.json (keycloak-config-cli)
 export DATABASE_URL=postgresql+asyncpg://appointments:appointments@localhost:5432/appointments
 uv run alembic upgrade head               # migrate (the app never migrates on startup)
 uv run uvicorn appointments.main:app --reload
@@ -51,6 +52,7 @@ docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse
 | `KEYCLOAK_ADMIN_CLIENT_SECRET` | — | Its secret (SOPS); realm names come from the issuers |
 | `API_KEY_RATE_LIMIT_PER_MINUTE` | `600` | Requests per minute per secret key (per API process) |
 | `PUBLISHABLE_KEY_RATE_LIMIT_PER_MINUTE` | `60` | Requests per minute per publishable key (per API process) |
+| `WEBHOOK_SECRET_ENCRYPTION_KEY` | — | Base64 of 32 random bytes (`openssl rand -base64 32`); encrypts webhook signing secrets. Without it webhook endpoints cannot be created |
 
 Signing keys are fetched from `<issuer>/protocol/openid-connect/certs` and cached for 10 minutes.
 Further variables (Twilio, Brevo, models, Langfuse) arrive with later phases; see DEPLOYMENT.md 6.1.

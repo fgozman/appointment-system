@@ -102,7 +102,7 @@ Rules: the same image digest moves from staging to production; configuration dif
 | `worker` | `appointments:<sha>` (`appointments worker`) | app-vm-1, app-vm-2 | 1 per VM | 0.5 vCPU / 512 MB | 9100 `/metrics` | Stateless (jobs use `SKIP LOCKED`) |
 | `migrate` | `appointments:<sha>` (`alembic upgrade head`) | app-vm-1, one-shot per release | 0–1 | — | — | — |
 | `keycloak` | `appointments-keycloak:<version>-<sha>` | app-vm-1, app-vm-2 | 1 per VM, clustered | 2 vCPU / 2 GB | 8080 HTTP, 9000 management | Stateless (state in DB) |
-| `keycloak-config` | `adorsys/keycloak-config-cli` pinned | CI/CD job against production | one-shot | — | — | — |
+| `keycloak-config` | `adorsys/keycloak-config-cli` pinned (6.6.0-26.8.1), `IMPORT_CACHE_ENABLED=false` | CI/CD job against production | one-shot | — | — | — |
 | `langfuse-web`, `langfuse-worker` | `langfuse/langfuse`, `langfuse/langfuse-worker` pinned v3 | ops-vm | 1 each | 1 vCPU / 2 GB each | 3000 | Postgres + ClickHouse + Redis + object storage |
 | `clickhouse` | `clickhouse/clickhouse-server` pinned | ops-vm | 1 | 2 vCPU / 4 GB | 8123, 9000 | Local volume, backed up |
 | `redis` | `valkey/valkey` pinned | ops-vm | 1 | 0.25 vCPU / 512 MB | 6379 | Ephemeral queue |
@@ -116,7 +116,7 @@ VM baseline: app VMs 4 vCPU / 8 GB each; ops VM 4 vCPU / 16 GB; staging one VM 4
 ### 3.3 Staging and local
 
 - `compose.staging.yml`: every component of 3.2 on one VM, PostgreSQL as a container with a daily dump, Caddy as reverse proxy with automatic TLS for `api.staging.<domain>` and `auth.staging.<domain>`.
-- `compose.dev.yml`: `postgres`, `keycloak` (`start-dev --import-realm`), optional `langfuse` stack and `mailpit` for emails. The API runs on the host with `uvicorn --reload`.
+- `compose.dev.yml`: `postgres`, `keycloak` (`start-dev --import-realm`, embedded dev database in the `keycloak-data` volume, `127.0.0.1:8080`), a one-shot `keycloak-config` service (profile `config`, `adorsys/keycloak-config-cli` pinned, cache off so drift is reverted), optional `langfuse` stack and `mailpit` for emails. The API runs on the host with `uvicorn --reload`.
 
 ### 3.4 Kubernetes variant (when needed)
 

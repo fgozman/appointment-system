@@ -109,7 +109,7 @@ Supported domains (all configured, not coded separately):
 | WhatsApp and SMS | Twilio or a similar provider, behind a `MessagingPort` |
 | Email | Brevo, behind an `EmailPort` |
 | Jobs and scheduling | A worker process polling due rows with `SELECT … FOR UPDATE SKIP LOCKED` (reminders, holds, waitlist offers, webhooks, retention) |
-| Helper libraries | `lingua-language-detector` (language), `dateparser` (dates), `rapidfuzz` (name matching), `phonenumbers` (E.164), `hashlib` SHA-256 for API key hashes (keys carry ≥ 178 bits of entropy, so a slow password hash is unnecessary), `typer` for the admin CLI |
+| Helper libraries | `lingua-language-detector` (language), `dateparser` (dates), `rapidfuzz` (name matching), `phonenumbers` (E.164), `hashlib` SHA-256 for API key hashes, `cryptography` AES-256-GCM for webhook secrets at rest (already required by `PyJWT[crypto]`) (keys carry ≥ 178 bits of entropy, so a slow password hash is unnecessary), `typer` for the admin CLI |
 | Testing | `pytest`, `pytest-asyncio`, `testcontainers[postgres]`, `hypothesis`, `time-machine`, `respx`, `schemathesis` (contract), `pytest-cov` |
 | Quality | `ruff` (lint + format), `mypy --strict` |
 | Hosting | EU only; Docker images; `docker-compose.yml` for local Postgres, Keycloak and Langfuse |
@@ -401,19 +401,19 @@ Delivery: each send creates a `notifications` row (`queued → sent → delivere
 | Method & path | Purpose |
 | --- | --- |
 | `GET/PATCH /v1/company` | Settings and policy defaults. PATCH: fields left out stay unchanged; only `inbox_email` and `staff_whatsapp_e164` may be set to null; `no_show_policy`, `waitlist_policy`, `retention_policy` are replaced whole; name, slug and status change only through the platform API |
-| `GET/POST /v1/service-categories`, `PATCH/DELETE /v1/service-categories/{id}` | Categories (GET also booking, conversation) |
-| `GET/POST /v1/services`, `GET/PATCH/DELETE /v1/services/{id}` | Services (GET also booking, conversation; DELETE deactivates) |
-| `GET/PUT /v1/services/{id}/resources` | Resources delivering a service (GET also booking, conversation) |
-| `GET/POST /v1/resources`, `GET/PATCH/DELETE /v1/resources/{id}` | Resources (GET also staff) |
-| `GET/POST /v1/resources/{id}/schedule-blocks`, `DELETE /v1/schedule-blocks/{id}` | Weekly hours; 409 `schedule_overlap` / `location_conflict` |
-| `GET/POST /v1/schedule-exceptions`, `DELETE /v1/schedule-exceptions/{id}` | Closed periods / extra openings (also staff); POST returns `affected_appointments` |
-| `GET/POST /v1/locations`, `PATCH/DELETE /v1/locations/{id}` | Locations |
-| `GET/POST /v1/stay-rules`, `DELETE /v1/stay-rules/{id}` | Hotel stay rules |
-| `GET/PUT /v1/message-templates`, `POST /v1/message-templates/translate` | Templates; translation job creates unapproved drafts |
+| `GET/POST /v1/service-categories`, `PATCH/DELETE /v1/service-categories/{id}` | Categories (GET also booking, conversation); DELETE leaves its services uncategorised |
+| `GET/POST /v1/services`, `GET/PATCH/DELETE /v1/services/{id}` | Services (GET also booking, conversation; DELETE deactivates; list filters `active`, `category_id`). Interval services need `duration_minutes`, night-range services `check_in_time` and `check_out_time`; `fee_amount`, `fee_currency` (ISO 4217) and `fee_kind` go together. `required_fields`: `[{key, label, type: text|number|date|phone|email, sensitive}]`. Policy overrides are the SPEC 7 *(service)* fields; null means the company default. PATCH merges into the stored service and validates the whole |
+| `GET/PUT /v1/services/{id}/resources` | Resources delivering a service (GET also booking, conversation); PUT `{resource_ids}` replaces the set; unknown ids → 422 |
+| `GET/POST /v1/resources`, `GET/PATCH/DELETE /v1/resources/{id}` | Resources (GET also staff); `capacity` ≥ 1; DELETE deactivates (appointments and schedules keep referring to it). In `fixed` location mode a new `default_location_id` moves the resource's schedule blocks too (409 `location_conflict` if that clashes) |
+| `GET/POST /v1/resources/{id}/schedule-blocks`, `DELETE /v1/schedule-blocks/{id}` | Weekly hours `{weekday 1–7, start, end (HH:MM, end may be 24:00), valid_from, valid_to? (inclusive, open-ended if absent), location_id?}`; 409 `schedule_overlap` / `location_conflict`. BR-18: in `fixed` mode the block takes the resource's default location (giving one → 422); in `per_schedule_block` mode a person's block must name its location (422 otherwise) |
+| `GET/POST /v1/schedule-exceptions`, `DELETE /v1/schedule-exceptions/{id}` | Closed periods / extra openings (also staff) `{resource_id? (none = whole company), kind, start, end, reason?}`; POST returns `affected_appointments`: active (`held`, `booked`, `confirmed`) appointments overlapping a closure |
+| `GET/POST /v1/locations`, `PATCH/DELETE /v1/locations/{id}` | Locations (GET also staff); DELETE → 409 `in_use` while a resource or schedule block refers to it |
+| `GET/POST /v1/stay-rules`, `DELETE /v1/stay-rules/{id}` | Hotel stay rules for arrivals `date_from`–`date_to` (inclusive) per `room_type`; min ≤ max; 409 `stay_rule_overlap` for overlapping dates of one room type |
+| `GET/PUT /v1/message-templates`, `POST /v1/message-templates/translate` | Templates; PUT upserts one template per (key, channel, language): keys of section 9, placeholders of section 9 only, email needs a subject, `whatsapp_template_name` only on WhatsApp; admin-written templates default to `approved`. Translation job creates unapproved drafts (Phase 9, T-P9-05) |
 | `GET/POST /v1/faq-entries`, `PATCH/DELETE /v1/faq-entries/{id}` | FAQ for the answer node |
-| `GET/POST /v1/webhook-endpoints`, `PATCH/DELETE /v1/webhook-endpoints/{id}` | Webhooks; signing secret shown once; user token only |
-| `GET /v1/webhook-deliveries`, `POST /v1/webhook-deliveries/{id}/retry` | Delivery log, dead letters |
-| `GET /v1/model-registry`, `PUT/DELETE /v1/model-registry/{node}` | Effective models; company overrides |
+| `GET/POST /v1/webhook-endpoints`, `PATCH/DELETE /v1/webhook-endpoints/{id}` | Webhooks; https only; `event_types` from the list below; signing secret (`whsec_…`) shown once, stored AES-256-GCM-encrypted with `WEBHOOK_SECRET_ENCRYPTION_KEY`; DELETE deactivates (the delivery log refers to it); user token only |
+| `GET /v1/webhook-deliveries`, `POST /v1/webhook-deliveries/{id}/retry` | Delivery log, dead letters (filters `status`, `endpoint_id`); retry arrives with the delivery worker (Phase 5, T-P5-16) |
+| `GET /v1/model-registry`, `PUT/DELETE /v1/model-registry/{node}` | Effective models per node (`source: company|global`); PUT upserts the company override for a node of 12.3 (`openai_compatible` needs `base_url`); DELETE removes it (404 if none) and the global row applies again |
 | `GET /v1/clients/{id}/export`, `POST /v1/clients/{id}/erasure` | GDPR export and erasure; user token only |
 
 **Conversation** (`conversation`)
@@ -466,7 +466,7 @@ Delivery: each send creates a `notifications` row (`queued → sent → delivere
 
 ### 10.3 Error codes
 
-`invalid_request`, `unauthorized`, `insufficient_scope`, `not_found`, `invalid_transition`, `version_mismatch`, `idempotency_mismatch`, `slot_taken`, `hold_expired`, `booking_window`, `client_limit`, `client_restricted`, `missing_fields`, `past_cutoff`, `offer_taken`, `offer_expired`, `waitlist_limit`, `schedule_overlap`, `location_conflict`, `stay_rule_violation`, `code_invalid`, `code_expired`, `not_yet_started`, `already_marked`, `session_closed`, `rate_limited`, `token_expired`, `key_expired`, `user_token_required`, `company_suspended`, `no_company`, `last_admin`, `origin_not_allowed`, `already_exists` (409: a unique name such as a company slug or a user's email is taken), `internal_error` (any unexpected server failure; 500, no internal details in the body).
+`invalid_request`, `unauthorized`, `insufficient_scope`, `not_found`, `invalid_transition`, `version_mismatch`, `idempotency_mismatch`, `slot_taken`, `hold_expired`, `booking_window`, `client_limit`, `client_restricted`, `missing_fields`, `past_cutoff`, `offer_taken`, `offer_expired`, `waitlist_limit`, `schedule_overlap`, `location_conflict`, `stay_rule_violation`, `code_invalid`, `code_expired`, `not_yet_started`, `already_marked`, `session_closed`, `rate_limited`, `token_expired`, `key_expired`, `user_token_required`, `company_suspended`, `no_company`, `last_admin`, `origin_not_allowed`, `already_exists` (409: a unique name such as a company slug or a user's email is taken), `in_use` (409: still referenced, e.g. a location), `stay_rule_overlap` (409), `internal_error` (any unexpected server failure; 500, no internal details in the body).
 
 ### 10.4 Authentication and authorization
 
@@ -751,7 +751,7 @@ Each phase: write the listed tests first (they fail), then implement until they 
 ### Phase 2 — Identity, auth, tenancy and Admin API
 
 **Goal:** Keycloak realms and bootstrap CLI, JWT validation, principals and scopes, platform endpoints, company users, API keys, security events, tenancy context, idempotency, pagination, errors; all Admin endpoints of 10.2.
-**Large phase — implement in three chunks:** (a) auth core T-P2-01–03, T-P2-05–07, T-P2-18–28, T-P2-42–44; (b) platform, users and keys T-P2-04, T-P2-29–41; (c) Admin catalogue T-P2-08–17. Chunk (a) also builds the endpoints its tests need: `GET /v1/me`, `GET/PATCH /v1/company`, `GET/POST /v1/service-categories`, `GET /v1/services/{id}`, `GET /v1/resources` (chunk (c) completes the catalogue). T-P2-04 moves to (b) because it needs `POST /v1/api-keys`. T-P2-35 is split: users, API keys and security events in (b); webhook endpoints in (c); GDPR export and erasure in Phase 9 (T-P9-04), when those routes are built. T-P2-31's worker half is the tested rule `may_send_messages(status)`; the Phase 5 worker must use it. Realm files are built in (a) (T-P2-43/44); Keycloak in `compose.dev.yml`, `keycloak-config-cli` and T-D-06 in (c).
+**Large phase — implement in three chunks:** (a) auth core T-P2-01–03, T-P2-05–07, T-P2-18–28, T-P2-42–44; (b) platform, users and keys T-P2-04, T-P2-29–41; (c) Admin catalogue T-P2-08–17. Chunk (a) also builds the endpoints its tests need: `GET /v1/me`, `GET/PATCH /v1/company`, `GET/POST /v1/service-categories`, `GET /v1/services/{id}`, `GET /v1/resources` (chunk (c) completes the catalogue). T-P2-04 moves to (b) because it needs `POST /v1/api-keys`. T-P2-35 is split: users, API keys and security events in (b); webhook endpoints in (c); GDPR export and erasure in Phase 9 (T-P9-04), when those routes are built. T-P2-31's worker half is the tested rule `may_send_messages(status)`; the Phase 5 worker must use it. Realm files are built in (a) (T-P2-43/44); Keycloak in `compose.dev.yml`, `keycloak-config-cli` and T-D-06 in (c). Per-environment redirect URIs in the realm files (they hold local values today) move to Phase 10 with the staging and production deploy.
 **Testing note:** unit and API tests sign tokens with a locally generated RSA key pair and serve the JWKS through `respx`; the IdP admin API is faked through `IdentityProviderPort`. Only T-P2-43 starts a real Keycloak container.
 
 | Test | Behaviour |

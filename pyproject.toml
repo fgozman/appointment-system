@@ -1,0 +1,97 @@
+[project]
+name = "appointments"
+version = "0.1.0"
+description = "Multi-tenant appointment platform (Web API)"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "asyncpg>=0.30",
+    "alembic>=1.14",
+    "pyjwt[crypto]>=2.10",
+    "httpx>=0.28",
+    "langgraph>=0.2",
+    "langgraph-checkpoint-postgres>=2.0",
+    "langchain-core>=0.3",
+    "langchain-anthropic>=0.3",
+    "langchain-aws>=0.2",
+    "langchain-google-vertexai>=2.0",
+    "langchain-openai>=0.2",
+    "langchain-ollama>=0.2",
+    "langfuse>=2.50",
+    "opentelemetry-api>=1.28",
+    "opentelemetry-sdk>=1.28",
+    "lingua-language-detector>=2.0",
+    "dateparser>=1.2",
+    "rapidfuzz>=3.10",
+    "phonenumbers>=8.13",
+    "typer>=0.13",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "pytest-cov>=6.0",
+    "testcontainers[postgres]>=4.8",
+    "hypothesis>=6.118",
+    "time-machine>=2.16",
+    "respx>=0.21",
+    "schemathesis>=3.38",
+    "openapi-spec-validator>=0.7",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "types-dateparser",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/appointments"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["alembic/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "ASYNC", "RUF", "SIM", "PT", "DTZ"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S603", "S607", "S105", "S106"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = ["testcontainers.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+addopts = "-ra --strict-markers -m 'not eval'"
+markers = [
+    "slow: long-running tests (excluded from the fast loop)",
+    "eval: real model evaluations, opt-in only, never in CI",
+    "docker: needs a Docker daemon to build or run images (deployment tests)",
+]
+
+[tool.coverage.run]
+source = ["src/appointments"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 90

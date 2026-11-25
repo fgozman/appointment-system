@@ -14,8 +14,9 @@ from fastapi import Depends, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from appointments.auth.errors import AccessDenied, AuthenticationFailed
+from appointments.auth.errors import AccessDenied
 from appointments.auth.principal import Principal, Scope
+from appointments.auth.resolver import Caller
 from appointments.container import Services
 from appointments.ports.clock import Clock
 
@@ -34,13 +35,28 @@ def get_services(request: Request) -> Services:
 ServicesDep = Annotated[Services, Depends(get_services)]
 
 
+@dataclass(frozen=True)
+class RequestMeta:
+    source_ip: str | None
+    origin: str | None
+
+
+def get_request_meta(request: Request) -> RequestMeta:
+    client = request.client
+    return RequestMeta(client.host if client else None, request.headers.get("origin"))
+
+
+RequestMetaDep = Annotated[RequestMeta, Depends(get_request_meta)]
+
+
 async def get_principal(
+    request: Request,
     services: ServicesDep,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)],
 ) -> Principal:
-    if credentials is None or not credentials.credentials:
-        raise AuthenticationFailed()
-    return await services.resolver.resolve(credentials.credentials)
+    meta = get_request_meta(request)
+    caller = Caller(source_ip=meta.source_ip, origin=meta.origin)
+    return await services.resolver.resolve(credentials.credentials if credentials else None, caller)
 
 
 def require(
@@ -56,20 +72,6 @@ def require(
         return principal
 
     return dependency
-
-
-@dataclass(frozen=True)
-class RequestMeta:
-    source_ip: str | None
-    origin: str | None
-
-
-def get_request_meta(request: Request) -> RequestMeta:
-    client = request.client
-    return RequestMeta(client.host if client else None, request.headers.get("origin"))
-
-
-RequestMetaDep = Annotated[RequestMeta, Depends(get_request_meta)]
 
 
 @dataclass(frozen=True)

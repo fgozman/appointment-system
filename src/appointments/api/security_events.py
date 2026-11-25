@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from appointments.api.dependencies import TenantContext, tenant
@@ -28,8 +28,6 @@ class SecurityEventOut(BaseModel):
 
 
 class SecurityEventFilters(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
     event_type: str | None = None
     since: datetime | None = None  # inclusive
     until: datetime | None = None  # exclusive

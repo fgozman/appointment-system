@@ -9,7 +9,7 @@ from appointments.adapters.http_jwks import HttpJwksSource
 from appointments.adapters.keycloak_admin import KeycloakAdmin
 from appointments.adapters.system_clock import SystemClock
 from appointments.adapters.system_random import SystemRandomSource
-from appointments.auth.resolver import CredentialResolver
+from appointments.auth.resolver import CredentialResolver, KeyRateLimits
 from appointments.auth.tokens import AccessTokenValidator, RealmConfig
 from appointments.config import Settings, realm_of
 from appointments.db.database import Database, EngineDatabase
@@ -67,7 +67,15 @@ def build_services(
         clock=clock,
         random=overrides.random or SystemRandomSource(),
         database=database,
-        resolver=CredentialResolver(validator, database, clock),
+        resolver=CredentialResolver(
+            validator,
+            database,
+            clock,
+            KeyRateLimits(
+                settings.api_key_rate_limit_per_minute,
+                settings.publishable_key_rate_limit_per_minute,
+            ),
+        ),
         identity_provider=overrides.identity_provider
         or KeycloakAdmin(
             http,

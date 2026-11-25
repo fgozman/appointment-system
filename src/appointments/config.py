@@ -38,6 +38,9 @@ class Settings(IdentityProviderSettings):
     log_level: str = "INFO"
     # /ready answers 503 this long after SIGTERM before shutdown starts.
     shutdown_drain_seconds: float = Field(default=10.0, ge=0)
+    # Requests per minute per API key, counted per API process (SPEC 10.1, T-P2-40).
+    api_key_rate_limit_per_minute: int = Field(default=600, ge=1)
+    publishable_key_rate_limit_per_minute: int = Field(default=60, ge=1)
 
     oidc_audience: str = "appointments-api"
     oidc_allowed_algs: str = "RS256,ES256"

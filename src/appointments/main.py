@@ -14,9 +14,11 @@ from appointments.api import (
     me,
     platform,
     resources,
+    schedules,
     security_events,
     service_categories,
     services,
+    stay_rules,
     users,
 )
 from appointments.api.errors import PROBLEM_RESPONSES, install_error_handlers
@@ -85,6 +87,8 @@ def create_app(
         services,
         resources,
         locations,
+        schedules,
+        stay_rules,
         faq,
     ):
         app.include_router(module.router)

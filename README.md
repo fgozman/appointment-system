@@ -49,6 +49,13 @@ Further variables (OIDC, Keycloak, Twilio, Brevo, models, Langfuse) arrive with 
 - Every response carries `X-Request-ID` (a valid incoming value is reused); errors are
   `application/problem+json` (RFC 9457) with a `code` from SPEC.md 10.3.
 
+## Database
+
+Migrations create the full schema (SPEC 11), row-level security and the roles `app_api`,
+`app_jobs` (BYPASSRLS), `app_platform` and `app_readonly` as `NOLOGIN` (DEPLOYMENT.md 7.2).
+Provisioning grants `LOGIN` and passwords outside git, e.g. `ALTER ROLE app_api LOGIN PASSWORD '…'`.
+The API must connect as `app_api` (not the owner) for row-level security to apply.
+
 ## Container image
 
 `deploy/docker/app.Dockerfile` builds one image for api, worker, migrate and CLI: non-root (uid 10001),

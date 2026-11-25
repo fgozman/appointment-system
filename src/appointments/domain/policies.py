@@ -2,7 +2,9 @@
 
 import re
 import zoneinfo
-from typing import Annotated, Literal, Self
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
@@ -103,3 +105,44 @@ class RetentionPolicy(_Strict):
     audit_months: PositiveInt
     security_events_months: PositiveInt
     inactive_clients_months: PositiveInt
+
+
+# --- Effective policy (SPEC 7: `service override ?? company default`) ----------------------
+
+SERVICE_POLICY_FIELDS = (
+    "hold_minutes",
+    "min_lead_minutes",
+    "max_horizon_days",
+    "reminder_offsets_minutes",
+    "confirmation_deadline_minutes",
+    "deadline_policy",
+    "cancellation_cutoff_minutes",
+    "max_active_per_client_service",
+    "no_show_policy",
+    "waitlist_policy",
+)
+
+
+@dataclass(frozen=True)
+class EffectivePolicy:
+    hold_minutes: int
+    min_lead_minutes: int
+    max_horizon_days: int
+    reminder_offsets_minutes: list[int]
+    confirmation_deadline_minutes: int
+    deadline_policy: str
+    cancellation_cutoff_minutes: int
+    max_active_per_client_service: int
+    no_show_policy: dict[str, Any]
+    waitlist_policy: dict[str, Any]
+
+
+def effective_policy(company: Mapping[str, Any], service: Mapping[str, Any]) -> EffectivePolicy:
+    """Only None means "not overridden": 0, false and [] are real overrides.
+    Policy documents (no-show, waitlist) are overridden whole."""
+
+    def pick(field: str) -> Any:
+        override = service.get(field)
+        return company[field] if override is None else override
+
+    return EffectivePolicy(**{field: pick(field) for field in SERVICE_POLICY_FIELDS})

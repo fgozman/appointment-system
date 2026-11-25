@@ -42,6 +42,8 @@ jobs:
         run: >-
           docker run --rm --network none -v "$PWD:/repo:ro" "$GITLEAKS_IMAGE"
           git /repo --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1
+      - name: Realm lint (T-P2-44)
+        run: uv run pytest tests/deploy/test_realm_lint.py
       - name: OpenAPI generate and validate
         run: uv run python scripts/export_openapi.py openapi.json
       - uses: actions/upload-artifact@v4
@@ -50,7 +52,7 @@ jobs:
           path: openapi.json
 
   deploy-checks:
-    # Deployment verification tests that build or run images (T-D-01, T-D-05, T-D-13).
+    # Deployment verification tests that build or run images (T-D-01, T-D-05, T-D-06, T-D-13).
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

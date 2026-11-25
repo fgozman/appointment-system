@@ -1,6 +1,9 @@
 # Local development stack (DEPLOYMENT.md 3.3). The API runs on the host:
 #   uv run uvicorn appointments.main:app --reload
-# Keycloak joins in Phase 2, Langfuse and mailpit in Phase 9.
+# Keycloak imports the realm files on first start (admin console: http://localhost:8080,
+# admin / admin, local only). Re-apply changed realm files with:
+#   docker compose --profile config run --rm keycloak-config
+# Langfuse and mailpit join in Phase 9.
 name: appointments-dev
 
 services:
@@ -22,5 +25,53 @@ services:
       retries: 10
     restart: unless-stopped
 
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+    command: ["start-dev", "--import-realm"]
+    environment:
+      # Local-only bootstrap admin; real environments follow runbook R-02.
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ../keycloak:/opt/keycloak/data/import:ro
+      - keycloak-data:/opt/keycloak/data
+    healthcheck:
+      # The image has no curl: ask the management port with bash's /dev/tcp.
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q '"UP"' <&3
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  keycloak-config:
+    # One-shot: applies the realm files idempotently (DEPLOYMENT.md 8); never cached, so
+    # changes made in the admin console are reverted.
+    image: adorsys/keycloak-config-cli:6.6.0-26.8.1@sha256:1fafe0823820981c5d33d0e7682a27a817f4a178ab6933387a5c2fca366f92f2
+    profiles: ["config"]
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    environment:
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_USER: admin
+      KEYCLOAK_PASSWORD: admin
+      KEYCLOAK_AVAILABILITYCHECK_ENABLED: "true"
+      KEYCLOAK_AVAILABILITYCHECK_TIMEOUT: 120s
+      IMPORT_FILES_LOCATIONS: /config/*-realm.json
+      IMPORT_CACHE_ENABLED: "false"
+    volumes:
+      - ../keycloak:/config:ro
+    restart: "no"
+
 volumes:
   postgres-data:
+  keycloak-data:

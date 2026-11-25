@@ -7,6 +7,7 @@ def test_T_P0_05_generated_openapi_validates(client: TestClient) -> None:
     validate(document)
     assert document["openapi"].startswith("3.1")
     assert "/health" in document["paths"]
+    assert "503" in document["paths"]["/ready"]["get"]["responses"]
 
 
 def test_T_P0_05_problem_details_are_documented(client: TestClient) -> None:

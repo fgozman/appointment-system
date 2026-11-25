@@ -1,3 +1,7 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
 from fastapi import FastAPI
 
 from appointments.api import health
@@ -5,16 +9,43 @@ from appointments.api.errors import PROBLEM_RESPONSES, install_error_handlers
 from appointments.api.middleware import RequestContextMiddleware
 from appointments.api.openapi import install_openapi
 from appointments.config import Settings
+from appointments.db.migrations import expected_heads
+from appointments.db.session import create_engine
+from appointments.lifecycle import PROCESS_DRAIN, DrainState
 from appointments.observability.logging import configure_logging
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, drain: DrainState | None = None) -> FastAPI:
     settings = settings or Settings()  # read from the environment
     configure_logging(settings.log_level)
-    app = FastAPI(title="Appointment System API", version="1.0.0", responses=PROBLEM_RESPONSES)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # The engine belongs to the serving event loop; it connects lazily.
+        app.state.engine = create_engine(settings.database_url)
+        try:
+            yield
+        finally:
+            await app.state.engine.dispose()
+
+    app = FastAPI(
+        title="Appointment System API",
+        version="1.0.0",
+        responses=PROBLEM_RESPONSES,
+        lifespan=lifespan,
+    )
     app.state.settings = settings
+    app.state.drain = drain or PROCESS_DRAIN
+    app.state.expected_heads = expected_heads()
     install_error_handlers(app)
     install_openapi(app)
     app.add_middleware(RequestContextMiddleware)
     app.include_router(health.router)
     return app
+
+
+def __getattr__(name: str) -> Any:
+    """`appointments.main:app` for `uvicorn --reload`; built on first access."""
+    if name == "app":
+        return create_app()
+    raise AttributeError(name)

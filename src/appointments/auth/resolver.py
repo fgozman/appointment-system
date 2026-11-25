@@ -17,6 +17,7 @@ from appointments.ports.clock import Clock
 logger = logging.getLogger(__name__)
 
 STATUS_CACHE_TTL = timedelta(seconds=60)
+LAST_USED_RESOLUTION = timedelta(minutes=1)
 
 
 def _single_organization_id(claim: Any) -> str:
@@ -59,6 +60,7 @@ class CredentialResolver:
             raise AuthenticationFailed("key_expired")
         if record.company_status != "active":
             raise AccessDenied("company_suspended")
+        await self._touch(record)
         return Principal(
             type="api_key",
             subject=parsed.key_id,
@@ -67,6 +69,12 @@ class CredentialResolver:
             expires_at=record.expires_at,
             record_id=record.api_key_id,
         )
+
+    async def _touch(self, record: auth_lookups.ApiKeyRecord) -> None:
+        now = self._clock.now()
+        if record.last_used_at is None or now - record.last_used_at >= LAST_USED_RESOLUTION:
+            async with self._database.tenant(record.company_id) as conn:
+                await auth_lookups.touch_api_key(conn, record.api_key_id, now)
 
     async def _user(self, token: VerifiedToken) -> Principal:
         roles = known_roles(token.realm, token.claims.get("realm_access"))

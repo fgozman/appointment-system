@@ -31,6 +31,7 @@ class ApiKeyRecord:
     expires_at: datetime
     revoked_at: datetime | None
     company_status: str
+    last_used_at: datetime | None
 
 
 async def company_by_organization(
@@ -71,4 +72,13 @@ async def api_key_by_key_id(conn: AsyncConnection, key_id: str) -> ApiKeyRecord 
         expires_at=row.expires_at,
         revoked_at=row.revoked_at,
         company_status=row.company_status,
+        last_used_at=row.last_used_at,
+    )
+
+
+async def touch_api_key(conn: AsyncConnection, api_key_id: uuid.UUID, used_at: datetime) -> None:
+    """Runs in the key's tenant transaction (RLS allows the update)."""
+    await conn.execute(
+        text("UPDATE api_keys SET last_used_at = :t WHERE id = :i"),
+        {"t": used_at, "i": api_key_id},
     )

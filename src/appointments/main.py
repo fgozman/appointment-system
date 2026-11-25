@@ -6,6 +6,7 @@ import httpx
 from fastapi import FastAPI
 
 from appointments.api import (
+    api_keys,
     company,
     health,
     me,
@@ -14,6 +15,7 @@ from appointments.api import (
     security_events,
     service_categories,
     services,
+    users,
 )
 from appointments.api.errors import PROBLEM_RESPONSES, install_error_handlers
 from appointments.api.middleware import RequestContextMiddleware
@@ -74,6 +76,8 @@ def create_app(
         me,
         platform,
         security_events,
+        users,
+        api_keys,
         company,
         service_categories,
         services,

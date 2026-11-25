@@ -44,7 +44,7 @@ def _e164(value: str) -> str:
     return value
 
 
-def _unique[T](values: list[T]) -> list[T]:
+def unique[T](values: list[T]) -> list[T]:
     if len(set(values)) != len(values):
         raise ValueError("values must be unique")
     return values
@@ -54,11 +54,11 @@ TimeZone = Annotated[str, AfterValidator(_time_zone)]
 Language = Annotated[str, AfterValidator(_language)]
 Email = Annotated[str, Field(max_length=320), AfterValidator(_email)]
 E164 = Annotated[str, AfterValidator(_e164)]
-ReminderOffsets = Annotated[list[PositiveInt], Field(max_length=10), AfterValidator(_unique)]
+ReminderOffsets = Annotated[list[PositiveInt], Field(max_length=10), AfterValidator(unique)]
 NotificationFallback = Annotated[
-    list[NotificationChannel], Field(min_length=1), AfterValidator(_unique)
+    list[NotificationChannel], Field(min_length=1), AfterValidator(unique)
 ]
-Languages = Annotated[list[Language], AfterValidator(_unique)]
+Languages = Annotated[list[Language], AfterValidator(unique)]
 
 
 class _Strict(BaseModel):

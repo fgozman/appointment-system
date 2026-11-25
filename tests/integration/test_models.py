@@ -27,4 +27,4 @@ async def test_P1_models_match_migrated_schema(db_connection: AsyncConnection) -
 
 
 def test_P1_every_table_has_a_model() -> None:
-    assert len(Base.metadata.tables) == 30
+    assert len(Base.metadata.tables) == 31

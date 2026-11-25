@@ -1,5 +1,7 @@
-"""Holds (SPEC 10.2 `POST /v1/holds`; BR-03, BR-04; Phase 4 T-P4-01, T-P4-02, T-P4-06)."""
+"""Holds (SPEC 10.2 `POST/DELETE /v1/holds`; BR-03, BR-04; Phase 4 T-P4-01, T-P4-02,
+T-P4-06, T-P4-16)."""
 
+import uuid
 from datetime import datetime, time, timedelta
 
 import httpx
@@ -8,6 +10,7 @@ from sqlalchemy import text
 
 from tests.api.booking import PHONE, TUESDAY, Desk, desk, hold, local, utc
 from tests.api.conftest import NOW
+from tests.fakes.waitlist import RecordingWaitlist
 
 __all__ = ["desk"]
 
@@ -138,3 +141,39 @@ async def test_night_range_services_cannot_be_held(api: httpx.AsyncClient, desk:
     response = await hold(api, desk, local(TUESDAY, 9))
     assert response.status_code == 422, response.text
     assert response.json()["code"] == "invalid_request"
+
+
+async def test_T_P4_16_releasing_a_hold_expires_it_and_frees_the_slot(
+    api: httpx.AsyncClient, desk: Desk, waitlist: RecordingWaitlist
+) -> None:
+    first = (await hold(api, desk, local(TUESDAY, 9, 30))).json()
+
+    response = await api.delete(f"/v1/holds/{first['id']}", headers=desk.tenant.headers())
+
+    assert response.status_code == 204, response.text
+    assert (await desk.row(first["id"])).status == "expired"
+    assert [str(a["id"]) for a in waitlist.freed] == [first["id"]]
+    again = await hold(api, desk, local(TUESDAY, 9, 30), client={"phone": "+40731234567"})
+    assert again.status_code == 201, again.text
+
+
+async def test_T_P4_16_releasing_twice_is_a_no_op(api: httpx.AsyncClient, desk: Desk) -> None:
+    hold_id = (await hold(api, desk, local(TUESDAY, 9, 30))).json()["id"]
+    headers = desk.tenant.headers()
+    assert (await api.delete(f"/v1/holds/{hold_id}", headers=headers)).status_code == 204
+
+    assert (await api.delete(f"/v1/holds/{hold_id}", headers=headers)).status_code == 204
+
+
+async def test_T_P4_16_booked_or_unknown_holds_cannot_be_released(
+    api: httpx.AsyncClient, desk: Desk
+) -> None:
+    headers = desk.tenant.headers()
+    booked = await desk.booked(local(TUESDAY, 10))
+
+    response = await api.delete(f"/v1/holds/{booked}", headers=headers)
+    assert response.status_code == 409
+    assert response.json()["code"] == "invalid_transition"
+
+    unknown = await api.delete(f"/v1/holds/{uuid.uuid4()}", headers=headers)
+    assert unknown.status_code == 404

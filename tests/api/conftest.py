@@ -27,8 +27,11 @@ from tests.auth.tokens import (
     organization,
 )
 from tests.fakes.clock import FakeClock
+from tests.fakes.email import FakeEmail
 from tests.fakes.identity_provider import FakeIdentityProvider
+from tests.fakes.messaging import FakeMessaging
 from tests.fakes.random import FakeRandomSource
+from tests.fakes.waitlist import RecordingWaitlist
 from tests.integration import factories
 
 # Nothing listens on port 1: any database access fails fast.
@@ -111,18 +114,39 @@ def idp() -> FakeIdentityProvider:
 
 
 @pytest.fixture
+def messaging() -> FakeMessaging:
+    return FakeMessaging()
+
+
+@pytest.fixture
+def email() -> FakeEmail:
+    return FakeEmail()
+
+
+@pytest.fixture
+def waitlist() -> RecordingWaitlist:
+    return RecordingWaitlist()
+
+
+@pytest.fixture
 async def api(
     auth_settings: Settings,
     clock: FakeClock,
     database: SharedConnectionDatabase,
     jwks: JwksServer,
     idp: FakeIdentityProvider,
+    messaging: FakeMessaging,
+    email: FakeEmail,
+    waitlist: RecordingWaitlist,
 ) -> AsyncIterator[httpx.AsyncClient]:
     overrides = AppOverrides(
         clock=clock,
         random=FakeRandomSource(seed=11),
         database=database,
         identity_provider=idp,
+        messaging=messaging,
+        email=email,
+        waitlist=waitlist,
     )
     app = create_app(auth_settings, overrides=overrides)
     contract = OpenApiContract(app.openapi())

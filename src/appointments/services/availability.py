@@ -66,11 +66,13 @@ class StayAvailability:
     result: slots.StayResult
 
 
-async def service_context(conn: AsyncConnection, service_id: uuid.UUID) -> Context:
-    """The service with its effective policy; inactive or unknown services are 404."""
+async def service_context(
+    conn: AsyncConnection, service_id: uuid.UUID, require_active: bool = True
+) -> Context:
+    """The service with its effective policy; unknown (or, by default, inactive) → 404."""
     found = (await conn.execute(select(Service).where(Service.id == service_id))).mappings()
     row = found.one_or_none()
-    if row is None or not row["active"]:
+    if row is None or (require_active and not row["active"]):
         raise not_found()
     service = dict(row)
     company = await company_settings.get_settings(conn)

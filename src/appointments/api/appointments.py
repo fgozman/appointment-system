@@ -1,20 +1,44 @@
 """Appointments (SPEC 10.2 Booking; scopes `booking`, `conversation`): commit a hold."""
 
+import re
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from appointments.api.availability import Fee
+from appointments.api.client_access import ClientTokenHeader, resolve_caller
+from appointments.api.dependencies import TenantContext, tenant
 from appointments.api.holds import Booking
 from appointments.api.idempotency import IdempotencyKey, create_once
+from appointments.api.transactions import in_transaction
+from appointments.errors import AppError
 from appointments.services import booking
 
 router = APIRouter(prefix="/v1", tags=["booking"])
+
+ClientOrStaff = Annotated[TenantContext, Depends(tenant("booking", "conversation", "staff"))]
+
+ClientOnly = Annotated[TenantContext, Depends(tenant("booking", "conversation"))]
+IfMatch = Annotated[
+    str | None,
+    Header(alias="If-Match", description="The appointment `version`, optionally quoted"),
+]
+_VERSION = re.compile(r'^"?([0-9]{1,9})"?$')
+
+
+def expected_version(if_match: str | None) -> int | None:
+    if if_match is None:
+        return None
+    found = _VERSION.match(if_match.strip())
+    if found is None:
+        raise AppError(422, "invalid_request", "If-Match must be the appointment version")
+    return int(found.group(1))
+
 
 BookingValue = str | int | float | bool | None
 
@@ -29,6 +53,12 @@ class AppointmentCreate(BaseModel):
     preferred_channel: Literal["whatsapp", "sms", "email"] | None = Field(
         default=None, description="Stored on the client"
     )
+
+
+class Reschedule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    hold_id: UUID = Field(description="A hold of the same client and service")
 
 
 class Appointment(BaseModel):
@@ -102,3 +132,90 @@ async def create_appointment(
         return appointment_body(await booking.commit(conn, commit, ctx.clock.now()))
 
     return await create_once(ctx, request, idempotency_key, payload, create)
+
+
+@router.get("/appointments/by-reference/{reference_code}", response_model=Appointment)
+async def get_appointment_by_reference(
+    reference_code: str, ctx: ClientOrStaff, client_token: ClientTokenHeader = None
+) -> Any:
+    """Client token (the appointment's client) or `staff` scope."""
+    async with ctx.transaction() as conn:
+        caller = await resolve_caller(conn, ctx, client_token)
+        found = await booking.get(conn, caller.client_id, reference_code=reference_code)
+    return appointment_body(found)
+
+
+@router.get("/appointments/{appointment_id}", response_model=Appointment)
+async def get_appointment(
+    appointment_id: UUID, ctx: ClientOrStaff, client_token: ClientTokenHeader = None
+) -> Any:
+    """Client token (the appointment's client) or `staff` scope."""
+    async with ctx.transaction() as conn:
+        caller = await resolve_caller(conn, ctx, client_token)
+        found = await booking.get(conn, caller.client_id, appointment_id=appointment_id)
+    return appointment_body(found)
+
+
+@router.post("/appointments/{appointment_id}/confirm", response_model=Appointment)
+async def confirm_appointment(
+    appointment_id: UUID,
+    ctx: ClientOnly,
+    client_token: ClientTokenHeader = None,
+    if_match: IfMatch = None,
+) -> Any:
+    """Confirm attendance: `booked` → `confirmed`; 409 `invalid_transition`; 412
+    `version_mismatch` for a stale `If-Match`."""
+    version = expected_version(if_match)
+    async with ctx.transaction() as conn:
+        caller = await resolve_caller(conn, ctx, client_token)
+        found = await booking.confirm(
+            conn, appointment_id, caller.client_id, version, ctx.clock.now()
+        )
+    return appointment_body(found)
+
+
+@router.post("/appointments/{appointment_id}/cancel", response_model=Appointment)
+async def cancel_appointment(
+    appointment_id: UUID,
+    ctx: ClientOrStaff,
+    client_token: ClientTokenHeader = None,
+    if_match: IfMatch = None,
+) -> Any:
+    """Clients until `cancellation_cutoff_minutes` before start (else 422 `past_cutoff` and
+    an inbox item for staff); `staff` scope at any time."""
+    version = expected_version(if_match)
+
+    async def cancel(conn: AsyncConnection) -> booking.Booked:
+        caller = await resolve_caller(conn, ctx, client_token)
+        return await booking.cancel(
+            conn, appointment_id, caller.client_id, version, ctx.clock.now(), ctx.services.waitlist
+        )
+
+    return appointment_body(await in_transaction(ctx, cancel))
+
+
+@router.post("/appointments/{appointment_id}/reschedule", response_model=Appointment)
+async def reschedule_appointment(
+    appointment_id: UUID,
+    payload: Reschedule,
+    ctx: ClientOrStaff,
+    client_token: ClientTokenHeader = None,
+    if_match: IfMatch = None,
+) -> Any:
+    """Returns the new appointment; the old one is cancelled (`rescheduled`) in the same
+    transaction. Clients are held to the cutoff (422 `past_cutoff`); 409 `hold_expired`."""
+    version = expected_version(if_match)
+
+    async def reschedule(conn: AsyncConnection) -> booking.Booked:
+        caller = await resolve_caller(conn, ctx, client_token)
+        return await booking.reschedule(
+            conn,
+            appointment_id,
+            caller.client_id,
+            version,
+            payload.hold_id,
+            ctx.clock.now(),
+            ctx.services.waitlist,
+        )
+
+    return appointment_body(await in_transaction(ctx, reschedule))

@@ -3,6 +3,7 @@ Phase 4 T-P4-03 .. T-P4-08)."""
 
 import json
 import re
+import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -247,3 +248,40 @@ async def test_T_P4_08_limit_active_restriction_lowers_the_client_limit(
 
     assert response.status_code == 422, response.text
     assert response.json()["code"] == "client_limit"
+
+
+async def test_T_P4_18_commit_with_repeated_idempotency_key_returns_same_appointment(
+    api: httpx.AsyncClient, desk: Desk
+) -> None:
+    hold_id = await held(api, desk, local(TUESDAY, 9, 30))
+    headers = desk.tenant.headers() | {"Idempotency-Key": str(uuid.uuid4())}
+
+    first = await commit(api, desk, hold_id, headers=headers, booking_data={"note": "x"})
+    second = await commit(api, desk, hold_id, headers=headers, booking_data={"note": "x"})
+
+    assert first.status_code == second.status_code == 201, second.text
+    assert first.json() == second.json()
+    booked_events = await desk.conn.scalar(
+        text(
+            "SELECT count(*) FROM appointment_events WHERE appointment_id = :a "
+            "AND to_status = 'booked'"
+        ),
+        {"a": hold_id},
+    )
+    assert booked_events == 1
+
+    different = await commit(api, desk, hold_id, headers=headers, booking_data={"note": "y"})
+    assert different.status_code == 422
+    assert different.json()["code"] == "idempotency_mismatch"
+
+
+async def test_T_P4_18_hold_with_repeated_idempotency_key_holds_once(
+    api: httpx.AsyncClient, desk: Desk
+) -> None:
+    headers = desk.tenant.headers() | {"Idempotency-Key": str(uuid.uuid4())}
+
+    first = await hold(api, desk, local(TUESDAY, 9, 30), headers=headers)
+    second = await hold(api, desk, local(TUESDAY, 9, 30), headers=headers)
+
+    assert first.status_code == second.status_code == 201
+    assert first.json() == second.json()

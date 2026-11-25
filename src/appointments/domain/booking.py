@@ -58,3 +58,8 @@ def client_limit(policy_limit: int, restriction: Restriction | None) -> int:
     if restriction is not None and restriction.action == "limit_active" and restriction.limit:
         return min(policy_limit, restriction.limit)
     return policy_limit
+
+
+def before_cutoff(start: datetime, now: datetime, cutoff_minutes: int) -> bool:
+    """BR-11: clients may cancel or reschedule until the cutoff, inclusive."""
+    return now <= start - timedelta(minutes=cutoff_minutes)

@@ -89,7 +89,11 @@ Migrations create the full schema (SPEC 11), row-level security and the roles `a
 Provisioning grants `LOGIN` and passwords outside git, e.g. `ALTER ROLE app_api LOGIN PASSWORD '…'`.
 The API must connect as `app_api` (not the owner) for row-level security to apply.
 Migration `0005` adds `SECURITY DEFINER` auth lookups (executable only by `app_api`) and `idempotency_keys`;
-`0006` lets the key lookup return `last_used_at` (updated at most once a minute).
+`0006` lets the key lookup return `last_used_at` (updated at most once a minute);
+`0007` adds `client_tokens` (hashed client tokens issued after a one-time code, SPEC BR-07).
+
+Until Phase 5 adds the Twilio and Brevo adapters, the API runs with unconfigured messaging and
+email adapters that refuse every send, so one-time codes are not delivered outside tests.
 
 ## Container image
 

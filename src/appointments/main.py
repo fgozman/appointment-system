@@ -9,6 +9,7 @@ from appointments.api import (
     api_keys,
     appointments,
     availability,
+    client_verifications,
     company,
     faq,
     health,
@@ -102,6 +103,7 @@ def create_app(
         availability,
         holds,
         appointments,
+        client_verifications,
     ):
         app.include_router(module.router)
     return app

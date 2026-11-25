@@ -527,6 +527,22 @@ class ClientVerification(Base):
     created_at: Mapped[datetime] = _created()
 
 
+class ClientToken(Base):
+    __tablename__ = "client_tokens"
+    __table_args__ = (
+        tenant_ref("client_id", "clients", ondelete="CASCADE"),
+        Index("client_tokens_expiry", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _id()
+    company_id: Mapped[uuid.UUID] = _company()
+    client_id: Mapped[uuid.UUID]
+    verification_id: Mapped[uuid.UUID | None]
+    token_hash: Mapped[bytes] = mapped_column(unique=True)
+    expires_at: Mapped[datetime]
+    created_at: Mapped[datetime] = _created()
+
+
 class Session(Base):
     __tablename__ = "sessions"
     __table_args__ = (UniqueConstraint("company_id", "id"), tenant_ref("client_id", "clients"))

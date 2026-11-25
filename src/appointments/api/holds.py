@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -102,3 +102,12 @@ async def create_hold(
         return hold_body(found)
 
     return await create_once(ctx, request, idempotency_key, payload, create)
+
+
+@router.delete("/holds/{hold_id}", status_code=204)
+async def release_hold(hold_id: UUID, ctx: Booking) -> Response:
+    """The hold becomes `expired` and its slot is free again; releasing twice is a no-op;
+    a booked appointment → 409 `invalid_transition`."""
+    async with ctx.transaction() as conn:
+        await booking.release_hold(conn, hold_id, ctx.clock.now(), ctx.services.waitlist)
+    return Response(status_code=204)

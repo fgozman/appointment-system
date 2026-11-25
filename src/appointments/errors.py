@@ -20,6 +20,11 @@ class AppError(Exception):
         self.headers = headers
 
 
+class CommittedRejection(AppError):
+    """A rejection whose writes so far must be committed before answering (a wrong code
+    counts an attempt; a late cancel creates an inbox item)."""
+
+
 def not_found() -> AppError:
     return AppError(404, "not_found")
 

@@ -5,19 +5,20 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from appointments.db.errors import EXCLUSION_VIOLATION, sqlstate
-from appointments.db.models import Appointment, Client
+from appointments.db.models import Appointment, Client, InboxItem, Reminder
 from appointments.db.repositories.appointments import insert_appointment
 from appointments.domain import booking as rules
 from appointments.domain.appointment_states import InvalidTransitionError, transition
 from appointments.domain.clients import ClientContact
-from appointments.errors import AppError, not_found
+from appointments.errors import AppError, CommittedRejection, not_found
 from appointments.ports.random import RandomSource
+from appointments.ports.waitlist import CapacityFreedHook
 from appointments.services import clients
 from appointments.services.availability import Context, find_slots, service_context
 
@@ -136,23 +137,11 @@ def _check_window(ctx: Context, start: datetime, now: datetime) -> None:
 
 async def commit(conn: AsyncConnection, request: CommitRequest, now: datetime) -> Booked:
     """BR-04: the client's hold becomes `booked` with the fee snapshot (BR-14)."""
-    hold = await _locked(conn, request.hold_id)
-    if hold is None or hold["client_id"] is None:
-        raise not_found()  # waitlist-offer holds are accepted through their offer
-    expired = hold["status"] == "held" and hold["hold_expires_at"] <= now
-    if hold["status"] == "expired" or expired:
-        raise AppError(409, "hold_expired", "the hold has expired; choose a slot again")
+    hold = await _live_hold(conn, request.hold_id, now)
     status = _transition(hold["status"], "booked")
     ctx = await service_context(conn, hold["service_id"])
     await _check_booking_rules(conn, ctx, hold, request.booking_data, now)
-    changes = {
-        "status": status,
-        "booked_at": now,
-        "booking_data": request.booking_data,
-        "fee_amount": ctx.service["fee_amount"],
-        "fee_currency": ctx.service["fee_currency"],
-        "fee_kind": ctx.service["fee_kind"],
-    }
+    changes = _booking(ctx, status, request.booking_data, now)
     row = await _update(conn, hold, changes, now)
     if request.preferred_channel is not None:
         await conn.execute(
@@ -161,6 +150,32 @@ async def commit(conn: AsyncConnection, request: CommitRequest, now: datetime) -
             .values(preferred_channel=request.preferred_channel, updated_at=now)
         )
     return Booked(row, ctx)
+
+
+async def _live_hold(conn: AsyncConnection, hold_id: uuid.UUID, now: datetime) -> dict[str, Any]:
+    """Locked client hold; 404 if unknown or client-less (waitlist-offer holds are accepted
+    through their offer), 409 `hold_expired` once past its expiry or released."""
+    hold = await _locked(conn, hold_id)
+    if hold is None or hold["client_id"] is None:
+        raise not_found()
+    expired = hold["status"] == "held" and hold["hold_expires_at"] <= now
+    if hold["status"] == "expired" or expired:
+        raise AppError(409, "hold_expired", "the hold has expired; choose a slot again")
+    return hold
+
+
+def _booking(
+    ctx: Context, status: str, booking_data: dict[str, Any], now: datetime
+) -> dict[str, Any]:
+    """Columns set when a hold becomes `booked`, with the fee snapshot (BR-14)."""
+    return {
+        "status": status,
+        "booked_at": now,
+        "booking_data": booking_data,
+        "fee_amount": ctx.service["fee_amount"],
+        "fee_currency": ctx.service["fee_currency"],
+        "fee_kind": ctx.service["fee_kind"],
+    }
 
 
 async def _check_booking_rules(
@@ -243,3 +258,159 @@ async def _update(
         .returning(Appointment)
     )
     return dict(result.mappings().one())
+
+
+async def get(
+    conn: AsyncConnection,
+    client_id: uuid.UUID | None,
+    *,
+    appointment_id: uuid.UUID | None = None,
+    reference_code: str | None = None,
+) -> Booked:
+    """By id or reference code; with `client_id` (a client caller) only that client's."""
+    query = select(Appointment)
+    if appointment_id is not None:
+        query = query.where(Appointment.id == appointment_id)
+    if reference_code is not None:
+        query = query.where(Appointment.reference_code == reference_code)
+    row = (await conn.execute(query)).mappings().one_or_none()
+    if row is None or (client_id is not None and row["client_id"] != client_id):
+        raise not_found()
+    return Booked(dict(row), await service_context(conn, row["service_id"], require_active=False))
+
+
+async def confirm(
+    conn: AsyncConnection,
+    appointment_id: uuid.UUID,
+    client_id: uuid.UUID | None,
+    expected_version: int | None,
+    now: datetime,
+) -> Booked:
+    """Flow B 4: `booked` → `confirmed`."""
+    row = await _owned(conn, appointment_id, client_id, expected_version)
+    changes = {"status": _transition(row["status"], "confirmed"), "confirmed_at": now}
+    return await _changed(conn, row, changes, now)
+
+
+async def _owned(
+    conn: AsyncConnection,
+    appointment_id: uuid.UUID,
+    client_id: uuid.UUID | None,
+    expected_version: int | None,
+) -> dict[str, Any]:
+    """Locked; another client's appointment is 404; a stale `If-Match` is 412."""
+    row = await _locked(conn, appointment_id)
+    if row is None or (client_id is not None and row["client_id"] != client_id):
+        raise not_found()
+    if expected_version is not None and expected_version != row["version"]:
+        raise AppError(412, "version_mismatch", "the appointment has changed; read it again")
+    return row
+
+
+async def _changed(
+    conn: AsyncConnection, row: dict[str, Any], changes: dict[str, Any], now: datetime
+) -> Booked:
+    updated = await _update(conn, row, changes, now)
+    return Booked(updated, await service_context(conn, row["service_id"], require_active=False))
+
+
+async def cancel(
+    conn: AsyncConnection,
+    appointment_id: uuid.UUID,
+    client_id: uuid.UUID | None,
+    expected_version: int | None,
+    now: datetime,
+    waitlist: CapacityFreedHook,
+) -> Booked:
+    """Flow C cancel. A client (not staff) past the cutoff gets 422 `past_cutoff` and staff
+    an inbox item (BR-11). Pending reminders are cancelled; the waitlist hook runs."""
+    row = await _owned(conn, appointment_id, client_id, expected_version)
+    status = _transition(row["status"], "cancelled")
+    ctx = await service_context(conn, row["service_id"], require_active=False)
+    if client_id is not None:
+        await _check_cutoff(conn, ctx, row, "cancel", now)
+    reason = "client_request" if client_id is not None else "staff_request"
+    changes = {"status": status, "cancelled_at": now, "cancel_reason": reason}
+    updated = await _update(conn, row, changes, now)
+    await _released(conn, updated, waitlist)
+    return Booked(updated, ctx)
+
+
+async def _check_cutoff(
+    conn: AsyncConnection, ctx: Context, row: dict[str, Any], action: str, now: datetime
+) -> None:
+    cutoff = ctx.policy.cancellation_cutoff_minutes
+    if rules.before_cutoff(row["period"].lower, now, cutoff):
+        return
+    await conn.execute(
+        insert(InboxItem).values(
+            company_id=row["company_id"],
+            kind="past_cutoff",
+            client_id=row["client_id"],
+            appointment_id=row["id"],
+            summary=f"Client tried to {action} {row['reference_code']} after the cutoff",
+            created_at=now,
+        )
+    )
+    raise CommittedRejection(
+        422, "past_cutoff", f"too late to {action} online; the company has been told"
+    )
+
+
+async def _released(
+    conn: AsyncConnection, appointment: dict[str, Any], waitlist: CapacityFreedHook
+) -> None:
+    """The appointment no longer occupies its slot: stop reminders, offer the waitlist."""
+    await conn.execute(
+        update(Reminder)
+        .where(Reminder.appointment_id == appointment["id"], Reminder.status == "pending")
+        .values(status="cancelled")
+    )
+    await waitlist.capacity_freed(conn, appointment)
+
+
+async def reschedule(
+    conn: AsyncConnection,
+    appointment_id: uuid.UUID,
+    client_id: uuid.UUID | None,
+    expected_version: int | None,
+    hold_id: uuid.UUID,
+    now: datetime,
+    waitlist: CapacityFreedHook,
+) -> Booked:
+    """Flow C reschedule in one transaction: the hold (same client and service) becomes
+    `booked` with `rescheduled_from_id` and the booking data; the old appointment is
+    cancelled (`rescheduled`). Clients are held to the cutoff (BR-11); BR-08 does not apply."""
+    old = await _owned(conn, appointment_id, client_id, expected_version)
+    cancelled_status = _transition(old["status"], "cancelled")
+    hold = await _live_hold(conn, hold_id, now)
+    if (hold["client_id"], hold["service_id"]) != (old["client_id"], old["service_id"]):
+        raise AppError(422, "invalid_request", "the hold must be for the same client and service")
+    booked_status = _transition(hold["status"], "booked")
+    ctx = await service_context(conn, old["service_id"])
+    if client_id is not None:
+        await _check_cutoff(conn, ctx, old, "reschedule", now)
+    _check_window(ctx, hold["period"].lower, now)
+    cancelled = await _update(
+        conn,
+        old,
+        {"status": cancelled_status, "cancelled_at": now, "cancel_reason": "rescheduled"},
+        now,
+    )
+    changes = _booking(ctx, booked_status, old["booking_data"], now)
+    new = await _update(conn, hold, changes | {"rescheduled_from_id": old["id"]}, now)
+    await _released(conn, cancelled, waitlist)
+    return Booked(new, ctx)
+
+
+async def release_hold(
+    conn: AsyncConnection, hold_id: uuid.UUID, now: datetime, waitlist: CapacityFreedHook
+) -> None:
+    """BR-04: `held` → `expired`, freeing the slot; an already expired hold is a no-op."""
+    hold = await _locked(conn, hold_id)
+    if hold is None or hold["client_id"] is None:
+        raise not_found()
+    if hold["status"] == "expired":
+        return
+    released = await _update(conn, hold, {"status": _transition(hold["status"], "expired")}, now)
+    await waitlist.capacity_freed(conn, released)

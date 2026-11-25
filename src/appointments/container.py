@@ -9,14 +9,18 @@ from appointments.adapters.http_jwks import HttpJwksSource
 from appointments.adapters.keycloak_admin import KeycloakAdmin
 from appointments.adapters.system_clock import SystemClock
 from appointments.adapters.system_random import SystemRandomSource
+from appointments.adapters.unconfigured import UnconfiguredEmail, UnconfiguredMessaging
 from appointments.auth.resolver import CredentialResolver, KeyRateLimits
 from appointments.auth.tokens import AccessTokenValidator, RealmConfig
 from appointments.config import Settings, realm_of
 from appointments.crypto import SecretBox
 from appointments.db.database import Database, EngineDatabase
 from appointments.ports.clock import Clock
+from appointments.ports.email import EmailPort
 from appointments.ports.identity_provider import IdentityProviderPort
+from appointments.ports.messaging import MessagingPort
 from appointments.ports.random import RandomSource
+from appointments.ports.waitlist import CapacityFreedHook, NoWaitlist
 
 
 @dataclass(frozen=True)
@@ -25,6 +29,9 @@ class AppOverrides:
     random: RandomSource | None = None
     database: Database | None = None
     identity_provider: IdentityProviderPort | None = None
+    messaging: MessagingPort | None = None
+    email: EmailPort | None = None
+    waitlist: CapacityFreedHook | None = None
 
 
 @dataclass(frozen=True)
@@ -34,6 +41,9 @@ class Services:
     database: Database
     resolver: CredentialResolver
     identity_provider: IdentityProviderPort
+    messaging: MessagingPort
+    email: EmailPort
+    waitlist: CapacityFreedHook
     secret_box: SecretBox | None = None  # None: webhook endpoints cannot be created
 
 
@@ -88,6 +98,9 @@ def build_services(
             customers_realm=realm_of(settings.oidc_customers_issuer),
             clock=clock,
         ),
+        messaging=overrides.messaging or UnconfiguredMessaging(),
+        email=overrides.email or UnconfiguredEmail(),
+        waitlist=overrides.waitlist or NoWaitlist(),
         secret_box=(
             SecretBox.from_base64(settings.webhook_secret_encryption_key)
             if settings.webhook_secret_encryption_key

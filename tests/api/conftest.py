@@ -1,3 +1,4 @@
+import base64
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
@@ -49,7 +50,7 @@ def client(settings: Settings) -> Iterator[TestClient]:
 
 
 NOW = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
-WEBHOOK_KEY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="  # test-only 32-byte key
+WEBHOOK_KEY = base64.b64encode(bytes(range(32))).decode()  # test-only, deterministic
 
 
 def bearer(credential: str) -> dict[str, str]:

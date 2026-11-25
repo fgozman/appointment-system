@@ -2,32 +2,19 @@
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
-from sqlalchemy.pool import NullPool
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from appointments.db.tenancy import Actor, apply_tenant_context
-from tests.db import run_alembic, scratch_database
 from tests.integration import factories
 from tests.integration.conftest import Tenant
 
 PARALLEL = 10
 T10 = datetime(2026, 3, 2, 10, 0, tzinfo=UTC)
-
-
-@pytest.fixture(scope="module")
-async def committed_engine(postgres_url: str) -> AsyncIterator[AsyncEngine]:
-    """A migrated scratch database whose rows really commit (no per-test rollback)."""
-    async with scratch_database(postgres_url) as url:
-        await run_alembic(url, "upgrade", "head")
-        engine = create_async_engine(url, poolclass=NullPool)
-        yield engine
-        await engine.dispose()
 
 
 async def _seed(engine: AsyncEngine, capacity: int) -> Tenant:

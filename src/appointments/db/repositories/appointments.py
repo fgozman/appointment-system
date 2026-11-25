@@ -1,9 +1,10 @@
 import uuid
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, insert, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from appointments.db.errors import UNIQUE_VIOLATION, constraint_name, sqlstate
 from appointments.db.models import Appointment
@@ -43,6 +44,25 @@ class AppointmentRepository:
         """Release holds due at `now` (all visible resources when `resource_id` is None)."""
         released = await self._session.scalar(select(func.expire_holds(resource_id, now)))
         return int(released or 0)
+
+
+async def insert_appointment(
+    conn: AsyncConnection, values: dict[str, Any], random: RandomSource, max_code_attempts: int = 5
+) -> dict[str, Any]:
+    """Core-level `AppointmentRepository.add`: one savepoint per reference code; any other
+    integrity error (e.g. `exclusion_violation`) propagates with the transaction usable."""
+    for _ in range(max_code_attempts):
+        row = values | {"reference_code": generate_reference_code(random)}
+        try:
+            async with conn.begin_nested():
+                result = await conn.execute(
+                    insert(Appointment).values(**row).returning(Appointment)
+                )
+                return dict(result.mappings().one())
+        except IntegrityError as error:
+            if not _is_reference_collision(error):
+                raise
+    raise ReferenceCodesExhaustedError
 
 
 def _is_reference_collision(error: IntegrityError) -> bool:

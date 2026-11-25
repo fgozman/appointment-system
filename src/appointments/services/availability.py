@@ -66,18 +66,13 @@ class StayAvailability:
     result: slots.StayResult
 
 
-async def _context(conn: AsyncConnection, service_id: uuid.UUID, slot_type: str) -> Context:
-    """Inactive or unknown services are 404; the wrong slot type is 422."""
+async def service_context(conn: AsyncConnection, service_id: uuid.UUID) -> Context:
+    """The service with its effective policy; inactive or unknown services are 404."""
     found = (await conn.execute(select(Service).where(Service.id == service_id))).mappings()
     row = found.one_or_none()
     if row is None or not row["active"]:
         raise not_found()
     service = dict(row)
-    if service["slot_type"] != slot_type:
-        endpoint = "/v1/availability" if slot_type == "night_range" else "/v1/stay-availability"
-        raise AppError(
-            422, "invalid_request", f"{service['slot_type']} services are searched with {endpoint}"
-        )
     company = await company_settings.get_settings(conn)
     return Context(
         service,
@@ -85,6 +80,19 @@ async def _context(conn: AsyncConnection, service_id: uuid.UUID, slot_type: str)
         ZoneInfo(company["time_zone"]),
         company["slots_shown"],
     )
+
+
+async def _context(conn: AsyncConnection, service_id: uuid.UUID, slot_type: str) -> Context:
+    """Inactive or unknown services are 404; the wrong slot type is 422."""
+    ctx = await service_context(conn, service_id)
+    if ctx.service["slot_type"] != slot_type:
+        endpoint = "/v1/availability" if slot_type == "night_range" else "/v1/stay-availability"
+        raise AppError(
+            422,
+            "invalid_request",
+            f"{ctx.service['slot_type']} services are searched with {endpoint}",
+        )
+    return ctx
 
 
 async def _resources(
@@ -182,6 +190,33 @@ async def interval_availability(
     now: datetime,
 ) -> Availability:
     ctx = await _context(conn, service_id, "interval")
+    result = await find_slots(
+        conn,
+        ctx,
+        resource_ids=resource_ids,
+        window_from=window_from,
+        window_to=window_to,
+        part_of_day=part_of_day,
+        party_size=party_size,
+        limit=limit or ctx.slots_shown,
+        now=now,
+    )
+    return Availability(ctx, result)
+
+
+async def find_slots(
+    conn: AsyncConnection,
+    ctx: Context,
+    *,
+    resource_ids: Sequence[uuid.UUID] = (),
+    window_from: datetime | None = None,
+    window_to: datetime | None = None,
+    part_of_day: slots.PartOfDay | None = None,
+    party_size: int | None = None,
+    limit: int,
+    now: datetime,
+) -> slots.SlotResult:
+    """Slots of an interval service (`ctx`), nearest first."""
     policy, service = ctx.policy, ctx.service
     request = slots.SlotRequest(
         now=now,
@@ -194,11 +229,11 @@ async def interval_availability(
         window_to=window_to,
         part_of_day=part_of_day,
         party_size=party_size,
-        limit=limit or ctx.slots_shown,
+        limit=limit,
     )
-    resources = await _resources(conn, service_id, resource_ids)
+    resources = await _resources(conn, service["id"], resource_ids)
     schedules = await _schedules(conn, resources, request) if resources else []
-    return Availability(ctx, slots.find_slots(schedules, request))
+    return slots.find_slots(schedules, request)
 
 
 async def _schedules(

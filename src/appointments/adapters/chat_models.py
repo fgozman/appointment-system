@@ -1,0 +1,121 @@
+"""LangChain chat models built from the model registry (SPEC 12.3, `ChatModelFactory`).
+
+Credentials come from each provider's standard environment variables (`ANTHROPIC_API_KEY`,
+`OPENAI_API_KEY`, AWS and Google default credentials with `AWS_REGION`,
+`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`); Ollama needs only its `base_url`.
+Building a model never calls the network.
+"""
+
+import logging
+import os
+import uuid
+from typing import Any, cast
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import HumanMessage, SystemMessage
+from pydantic import BaseModel, ValidationError
+
+from appointments.conversation.registry import ModelRegistry, ModelSpec
+from appointments.ports.chat_model import ChatModel, InvalidModelOutputError, ModelUnavailableError
+
+log = logging.getLogger(__name__)
+ESCALATE_NODE = "escalate"
+
+
+def build_chat_model(spec: ModelSpec, model: str | None = None) -> BaseChatModel:
+    """The LangChain model of `spec`, or `model` of the same provider and settings."""
+    name = model or spec.model
+    timeout = None if spec.timeout_ms is None else spec.timeout_ms / 1000
+    common: dict[str, Any] = {"temperature": spec.temperature, "max_tokens": spec.max_tokens}
+    common = {k: v for k, v in common.items() if v is not None}
+    try:
+        return cast(BaseChatModel, _build(spec, name, timeout, common))
+    except Exception as error:  # missing credentials, bad settings
+        raise ModelUnavailableError(f"cannot build a {spec.provider} model") from error
+
+
+def _build(spec: ModelSpec, name: str, timeout: float | None, common: dict[str, Any]) -> Any:
+    match spec.provider:
+        case "anthropic":
+            from langchain_anthropic import ChatAnthropic
+
+            return ChatAnthropic(model=name, timeout=timeout, max_retries=1, **common)
+        case "openai_compatible":
+            from langchain_openai import ChatOpenAI
+
+            return ChatOpenAI(
+                model=name, base_url=spec.base_url, timeout=timeout, max_retries=1, **common
+            )
+        case "ollama":
+            from langchain_ollama import ChatOllama
+
+            tokens = common.pop("max_tokens", None)
+            return ChatOllama(model=name, base_url=spec.base_url, num_predict=tokens, **common)
+        case "bedrock":
+            from langchain_aws import ChatBedrockConverse
+
+            return ChatBedrockConverse(
+                model_id=name, region_name=os.environ.get("AWS_REGION"), **common
+            )
+        case "vertex":
+            from langchain_google_vertexai import ChatVertexAI
+
+            return ChatVertexAI(
+                model_name=name,
+                project=os.environ.get("GOOGLE_CLOUD_PROJECT"),
+                location=os.environ.get("GOOGLE_CLOUD_LOCATION"),
+                timeout=timeout,
+                **common,
+            )
+    raise ValueError(f"unknown provider {spec.provider}")
+
+
+class LangChainChatModel:
+    """Structured output from the first model that answers; the rest are fallbacks for
+    provider errors (not for invalid output, which the caller handles)."""
+
+    def __init__(self, models: list[BaseChatModel]) -> None:
+        self.models = models
+
+    async def structured[T: BaseModel](self, schema: type[T], system: str, user: str) -> T:
+        messages = [SystemMessage(system), HumanMessage(user)]
+        for model in self.models:
+            try:
+                result = await model.with_structured_output(schema, include_raw=True).ainvoke(
+                    messages
+                )
+            except Exception:  # provider error: try the fallback
+                log.warning("model call failed", extra={"model": getattr(model, "model", "")})
+                continue
+            return _parsed(schema, cast(dict[str, Any], result))
+        raise ModelUnavailableError("no model answered")
+
+
+def _parsed[T: BaseModel](schema: type[T], result: dict[str, Any]) -> T:
+    if result.get("parsing_error") is not None:
+        raise InvalidModelOutputError(str(result["parsing_error"]))
+    parsed = result.get("parsed")
+    try:
+        return parsed if isinstance(parsed, schema) else schema.model_validate(parsed)
+    except ValidationError as error:
+        raise InvalidModelOutputError(str(error)) from None
+
+
+class RegistryChatModelFactory:
+    def __init__(self, registry: ModelRegistry) -> None:
+        self._registry = registry
+
+    async def for_node(
+        self, node: str, company_id: uuid.UUID, escalation: bool = False
+    ) -> ChatModel:
+        spec = await self._registry.resolve(node, company_id)
+        if escalation:
+            if spec is not None and spec.escalation_model:
+                return LangChainChatModel([build_chat_model(spec, spec.escalation_model)])
+            spec = await self._registry.resolve(ESCALATE_NODE, company_id)
+        if spec is None:
+            raise ModelUnavailableError(f"no model assigned to {node}")
+        models = [build_chat_model(spec)]
+        if spec.fallback_model:
+            models.append(build_chat_model(spec, spec.fallback_model))
+        return LangChainChatModel(models)

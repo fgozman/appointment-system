@@ -112,6 +112,11 @@ async def _resources(
     return [dict(r) for r in (await conn.execute(query)).mappings()]
 
 
+async def service_resources(conn: AsyncConnection, service_id: uuid.UUID) -> list[dict[str, Any]]:
+    """Active resources delivering the service, by name."""
+    return await _resources(conn, service_id)
+
+
 async def _exceptions(
     conn: AsyncConnection, ids: list[uuid.UUID], period: Range[datetime]
 ) -> list[dict[str, Any]]:

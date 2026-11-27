@@ -1,0 +1,485 @@
+"""`booking_actions` (SPEC 12.1; Flow A 2-11, A1, A2, A9): code that moves the booking on and
+calls the same services as the Booking API. It decides the next question from what is
+known: service (4), required fields (5), resource (6), slots (6), hold and summary (7-8),
+commit (9-11); no slots → nearest ones and the waitlist (A1); a lost slot → alternatives
+(A2); "change" at the summary releases the hold (A9).
+"""
+
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from appointments.conversation.deps import Deps
+from appointments.conversation.state import Prompt, QuickReply, Reply, State
+from appointments.db.models import Appointment, Client, Company, Location, Service
+from appointments.domain import booking as rules
+from appointments.domain.clients import ClientContact
+from appointments.domain.slots import Slot
+from appointments.domain.templates import fee_text, local_time
+from appointments.errors import AppError
+from appointments.services import booking, waitlist
+from appointments.services.availability import (
+    Context,
+    find_slots,
+    service_context,
+    service_resources,
+)
+
+ALL_SLOTS = 100_000
+COMMON_SERVICES = 5
+LOST = ("slot_taken", "hold_expired", "booking_window")
+
+
+@dataclass
+class Turn:
+    """Collects one turn's replies and state changes."""
+
+    state: State
+    deps: Deps
+    conn: AsyncConnection
+    changes: dict[str, Any] = field(default_factory=dict)
+    replies: list[Reply] = field(default_factory=list)
+    quick_replies: list[QuickReply] = field(default_factory=list)
+    slots: list[dict[str, Any]] = field(default_factory=list)
+    fee: dict[str, str] | None = None
+    summary: dict[str, Any] | None = None
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.changes.get(key, self.state.get(key, default))
+
+    def set(self, **values: Any) -> None:
+        self.changes.update(values)
+
+    def say(self, key: str, **values: str) -> None:
+        self.replies.append({"key": key, "values": values})
+
+    def offer(self, quick_id: str, key: str, **values: str) -> None:
+        self.quick_replies.append({"id": quick_id, "key": key, "values": values})
+
+    @property
+    def now(self) -> datetime:
+        return self.deps.clock.now()
+
+    @property
+    def company_id(self) -> uuid.UUID:
+        return uuid.UUID(self.state["company_id"])
+
+    def update(self) -> dict[str, Any]:
+        prompt: Prompt = {
+            "replies": self.replies,
+            "quick_replies": self.quick_replies,
+            "slots": self.slots,
+            "summary": self.summary,
+        }
+        return self.changes | {
+            "replies": self.replies,
+            "quick_replies": self.quick_replies,
+            "slots": self.slots,
+            "fee": self.fee,
+            "summary": self.summary,
+            "prompt": prompt,
+        }
+
+
+async def booking_actions(state: State, deps: Deps) -> dict[str, Any]:
+    async with deps.tenant(state) as conn:
+        turn = Turn(state, deps, conn)
+        if state.get("event") == "start":
+            await _greet(turn)
+        elif state.get("quick_reply"):
+            await _on_quick_reply(turn, str(state["quick_reply"]))
+        elif state.get("step") == "ask_field":
+            await _on_field_answer(turn, str(state.get("inbound") or ""))
+        else:
+            await _on_understanding(turn)
+        return turn.update()
+
+
+# --- Greeting and the service list (Flow A 2, 4) ------------------------------------------
+
+
+async def _greet(turn: Turn) -> None:
+    name = await turn.conn.scalar(select(Company.name).where(Company.id == turn.company_id))
+    turn.say("greeting", company=str(name))
+    for service in await _common_services(turn.conn):
+        turn.offer(f"service:{service['id']}", "label_name", name=service["name"])
+    turn.set(step="intent")
+
+
+async def _common_services(conn: AsyncConnection) -> list[dict[str, Any]]:
+    """Active services, most booked first, then by name."""
+    booked = (
+        select(func.count(Appointment.id))
+        .where(Appointment.service_id == Service.id, Appointment.status != "held")
+        .scalar_subquery()
+    )
+    query = (
+        select(Service.id, Service.name)
+        .where(Service.active.is_(True))
+        .order_by(booked.desc(), Service.name)
+        .limit(COMMON_SERVICES)
+    )
+    return [dict(r) for r in (await conn.execute(query)).mappings()]
+
+
+def _offer_services(turn: Turn, key: str) -> None:
+    services = turn.state.get("services", [])
+    candidates = set(turn.get("service_candidates") or [])
+    listed = [s for s in services if not candidates or s["id"] in candidates]
+    turn.say("choose_service_ambiguous" if candidates else key)
+    for service in listed:
+        turn.offer(f"service:{service['id']}", "label_name", name=service["name"])
+    turn.set(step="choose_service")
+
+
+# --- Client input ---------------------------------------------------------------------------
+
+
+async def _on_quick_reply(turn: Turn, quick_id: str) -> None:
+    kind, _, value = quick_id.partition(":")
+    if kind == "service":
+        turn.set(
+            service_id=value,
+            service_candidates=[],
+            resource_id=None,
+            resource_chosen=False,
+            booking_data={},
+        )
+        await _advance(turn)
+    elif kind == "resource":
+        turn.set(resource_id=None if value == "any" else value, resource_chosen=True)
+        await _advance(turn)
+    elif kind == "slot":
+        await _hold(turn, turn.state["slot_options"][quick_id])
+    elif quick_id == "confirm":
+        await _commit(turn)
+    elif quick_id == "change":
+        await _release(turn)
+        await _advance(turn)
+    elif quick_id == "waitlist:join":
+        await _join_waitlist(turn)
+    else:  # waitlist:no
+        turn.say("waitlist_declined")
+        turn.set(step="intent")
+
+
+async def _on_field_answer(turn: Turn, answer: str) -> None:
+    data = dict(turn.get("booking_data") or {})
+    data[str(turn.state["asking_field"])] = answer.strip()
+    turn.set(booking_data=data, asking_field=None)
+    await _advance(turn)
+
+
+async def _on_understanding(turn: Turn) -> None:
+    understanding = turn.state.get("understanding")
+    if understanding is None or not _recognised(turn, understanding):
+        turn.set(unrecognised=int(turn.state.get("unrecognised") or 0) + 1)
+        _offer_services(turn, "not_understood")
+        return
+    if turn.state.get("step") == "confirm" and understanding.get("reply_choice") == "confirm":
+        await _commit(turn)
+        return
+    await _release(turn)
+    await _advance(turn)
+
+
+FACTS = ("service_text", "resource_text", "date_phrase", "part_of_day", "party_size")
+
+
+def _recognised(turn: Turn, understanding: dict[str, Any]) -> bool:
+    """A named service the company does not offer is not understood; otherwise any intent
+    but `other`, or any extracted fact, is."""
+    if turn.state.get("service_unmatched"):
+        return False
+    return understanding["intent"] != "other" or any(understanding.get(k) for k in FACTS)
+
+
+# --- The next question (Flow A 4-6) ---------------------------------------------------------
+
+
+async def _advance(turn: Turn) -> None:
+    service_id = turn.get("service_id")
+    if not service_id:
+        _offer_services(turn, "choose_service")
+        return
+    ctx = await service_context(turn.conn, uuid.UUID(service_id))
+    missing = rules.missing_fields(ctx.service["required_fields"], turn.get("booking_data") or {})
+    if missing:
+        wanted = next(f for f in ctx.service["required_fields"] if f["key"] == missing[0])
+        turn.say("ask_field", label=wanted["label"])
+        turn.set(
+            step="ask_field",
+            asking_field=wanted["key"],
+            asking_sensitive=bool(wanted.get("sensitive")),
+        )
+        return
+    if not turn.get("resource_chosen"):
+        resources = await service_resources(turn.conn, ctx.service["id"])
+        if len(resources) > 1:
+            turn.say("choose_resource")
+            for resource in resources:
+                turn.offer(f"resource:{resource['id']}", "label_name", name=resource["name"])
+            turn.offer("resource:any", "label_any")
+            turn.set(step="choose_resource")
+            return
+        turn.set(resource_chosen=True, resource_id=None)
+    await _offer_slots(turn, ctx)
+
+
+async def _offer_slots(turn: Turn, ctx: Context, lost_at: datetime | None = None) -> None:
+    """Slots in the wanted range; else (A1) or after a lost slot (A2) the nearest ones."""
+    resource_id = turn.get("resource_id")
+    query: dict[str, Any] = {
+        "resource_ids": [uuid.UUID(resource_id)] if resource_id else [],
+        "party_size": turn.get("party_size"),
+        "now": turn.now,
+    }
+    values = _slot_values(ctx)
+    if lost_at is None:
+        wanted = await find_slots(
+            turn.conn,
+            ctx,
+            window_from=_time(turn.get("range_from")),
+            window_to=_time(turn.get("range_to")),
+            limit=ctx.slots_shown,
+            **query,
+        )
+        if wanted.slots:
+            turn.say("slots", **values)
+            _show(turn, ctx, wanted.slots)
+            return
+    everywhere = await find_slots(turn.conn, ctx, limit=ALL_SLOTS, **query)
+    target = lost_at or _time(turn.get("range_from")) or turn.now
+    nearest = sorted(rules.nearest(everywhere.slots, target, ctx.slots_shown), key=_start)
+    if nearest:
+        turn.say("slot_lost" if lost_at else "nearest_slots", **values)
+        _show(turn, ctx, nearest)
+    else:
+        turn.say("no_slots", **values)
+    if lost_at is None:
+        turn.say("offer_waitlist")
+        turn.offer("waitlist:join", "label_waitlist_join")
+        turn.offer("waitlist:no", "label_waitlist_no")
+
+
+def _start(slot: Slot) -> datetime:
+    return slot.start
+
+
+def _slot_values(ctx: Context) -> dict[str, str]:
+    fee = ctx.fee
+    shown = "" if fee is None else fee_text(fee.amount, fee.currency)
+    return {"service": ctx.service["name"], "time_zone": ctx.time_zone.key, "fee": shown}
+
+
+def _show(turn: Turn, ctx: Context, slots: Sequence[Slot]) -> None:
+    tz = ctx.time_zone
+    options: dict[str, dict[str, Any]] = {}
+    for n, slot in enumerate(slots):
+        quick_id = f"slot:{n}"
+        options[quick_id] = {
+            "quick_reply_id": quick_id,
+            "start": slot.start.astimezone(tz).isoformat(),
+            "end": slot.end.astimezone(tz).isoformat(),
+            "resource_id": str(slot.resource_id),
+            "resource_name": slot.resource_name,
+            "location_id": slot.location_id and str(slot.location_id),
+        }
+        start_local = local_time(slot.start, tz)
+        turn.offer(quick_id, "label_slot", start_local=start_local, resource=slot.resource_name)
+    turn.slots = list(options.values())
+    turn.fee = _fee(ctx)
+    turn.set(step="choose_slot", slot_options=options)
+
+
+def _fee(ctx: Context) -> dict[str, str] | None:
+    """BR-14: shown with the slots and in the summary."""
+    fee = ctx.fee
+    if fee is None:
+        return None
+    return {"amount": f"{fee.amount:.2f}", "currency": fee.currency, "kind": fee.kind}
+
+
+def _time(value: str | None) -> datetime | None:
+    return None if value is None else datetime.fromisoformat(value)
+
+
+# --- Hold, summary, commit (Flow A 7-11, A2, A9) --------------------------------------------
+
+
+async def _contact(turn: Turn) -> tuple[ClientContact, str | None]:
+    query = select(Client).where(Client.id == uuid.UUID(turn.state["client_id"]))
+    client = (await turn.conn.execute(query)).mappings().one()
+    return ClientContact.create(client["phone_e164"], client["email"]), client["name"]
+
+
+async def _hold(turn: Turn, option: dict[str, Any]) -> None:
+    ctx = await service_context(turn.conn, uuid.UUID(turn.get("service_id")))
+    contact, name = await _contact(turn)
+    start = datetime.fromisoformat(option["start"])
+    request = booking.HoldRequest(
+        service_id=ctx.service["id"],
+        resource_id=uuid.UUID(option["resource_id"]),
+        start=start,
+        party_size=turn.get("party_size"),
+        contact=contact,
+        client_name=name,
+        created_via=turn.state["channel"],
+        session_id=uuid.UUID(turn.state["session_id"]),
+    )
+    try:
+        async with turn.conn.begin_nested():
+            held = await booking.create_hold(
+                turn.conn, turn.company_id, request, turn.now, turn.deps.random
+            )
+    except AppError as error:
+        await _failed(turn, ctx, error, start)
+        return
+    turn.set(hold_id=str(held.appointment["id"]), hold_start=option["start"], step="confirm")
+    await _summarise(turn, ctx, held.appointment, option, contact)
+
+
+async def _summarise(
+    turn: Turn,
+    ctx: Context,
+    hold: dict[str, Any],
+    option: dict[str, Any],
+    contact: ClientContact,
+) -> None:
+    tz = ctx.time_zone
+    location = await _location(turn.conn, option["location_id"])
+    turn.summary = {
+        "service": ctx.service["name"],
+        "resource": option["resource_name"],
+        "start": hold["period"].lower.astimezone(tz).isoformat(),
+        "end": hold["period"].upper.astimezone(tz).isoformat(),
+        "time_zone": tz.key,
+        "location": location,
+        "fee": _fee(ctx),
+        "contact": contact.phone_e164 or contact.email,
+        "cancellation_cutoff_minutes": ctx.policy.cancellation_cutoff_minutes,
+    }
+    turn.say(
+        "summary",
+        service=ctx.service["name"],
+        resource=option["resource_name"],
+        start_local=local_time(hold["period"].lower, tz),
+        time_zone=tz.key,
+        location=location or "",
+        fee=_slot_values(ctx)["fee"],
+        contact=str(turn.summary["contact"]),
+        cutoff=str(ctx.policy.cancellation_cutoff_minutes),
+    )
+    turn.offer("confirm", "label_confirm")
+    turn.offer("change", "label_change")
+
+
+async def _location(conn: AsyncConnection, location_id: str | None) -> str | None:
+    if location_id is None:
+        return None
+    row = (
+        (await conn.execute(select(Location).where(Location.id == uuid.UUID(location_id))))
+        .mappings()
+        .one()
+    )
+    return ", ".join(p for p in (row["name"], row["address"]) if p)
+
+
+async def _commit(turn: Turn) -> None:
+    ctx = await service_context(turn.conn, uuid.UUID(turn.get("service_id")))
+    request = booking.CommitRequest(
+        hold_id=uuid.UUID(turn.get("hold_id")),
+        booking_data=dict(turn.get("booking_data") or {}),
+        preferred_channel=None,
+    )
+    try:
+        async with turn.conn.begin_nested():
+            booked = await booking.commit(turn.conn, request, turn.now, turn.deps.notices)
+    except AppError as error:
+        turn.set(hold_id=None)
+        await _failed(turn, ctx, error, _time(turn.get("hold_start")))
+        return
+    row, tz = booked.appointment, ctx.time_zone
+    appointment = {
+        "id": str(row["id"]),
+        "reference_code": row["reference_code"],
+        "status": row["status"],
+        "start": row["period"].lower.astimezone(tz).isoformat(),
+        "end": row["period"].upper.astimezone(tz).isoformat(),
+        "time_zone": tz.key,
+    }
+    turn.say(
+        "booked",
+        reference_code=row["reference_code"],
+        service=ctx.service["name"],
+        start_local=local_time(row["period"].lower, tz),
+        time_zone=tz.key,
+    )
+    turn.set(appointment=appointment, hold_id=None, step="done", status="closed")
+
+
+async def _failed(turn: Turn, ctx: Context, error: AppError, start: datetime | None) -> None:
+    """A2: the slot is gone (taken, hold expired, window passed) → nearest alternatives;
+    other refusals are explained."""
+    if error.code in LOST:
+        await _offer_slots(turn, ctx, lost_at=start or turn.now)
+        return
+    turn.say("booking_failed", **_why(error))
+    turn.set(step="intent")
+
+
+def _why(error: AppError) -> dict[str, str]:
+    """The company's instructions for a restricted client, else the text for the code."""
+    instructions = (error.extra or {}).get("instructions")
+    return {"detail": str(instructions)} if instructions else {"code": error.code}
+
+
+async def _release(turn: Turn) -> None:
+    hold_id = turn.get("hold_id")
+    if hold_id:
+        await booking.release_hold(turn.conn, uuid.UUID(hold_id), turn.now, turn.deps.waitlist)
+        turn.set(hold_id=None)
+
+
+# --- Waitlist (A1 → Flow D join) --------------------------------------------------------------
+
+
+async def _join_waitlist(turn: Turn) -> None:
+    ctx = await service_context(turn.conn, uuid.UUID(turn.get("service_id")))
+    contact, name = await _contact(turn)
+    wanted_from = _time(turn.get("range_from")) or turn.now
+    wanted_to = _time(turn.get("range_to")) or turn.now + timedelta(
+        days=ctx.policy.max_horizon_days
+    )
+    resource_id = turn.get("resource_id")
+    request = waitlist.JoinRequest(
+        service_id=ctx.service["id"],
+        resource_id=uuid.UUID(resource_id) if resource_id else None,
+        wanted_from=wanted_from,
+        wanted_to=wanted_to,
+        contact=contact,
+        client_name=name,
+        party_size=turn.get("party_size"),
+        booking_data=dict(turn.get("booking_data") or {}),
+    )
+    try:
+        async with turn.conn.begin_nested():
+            await waitlist.join(turn.conn, turn.company_id, request, turn.now, turn.deps.notices)
+    except AppError as error:
+        turn.say("waitlist_failed", **_why(error))
+        turn.set(step="intent")
+        return
+    tz = ctx.time_zone
+    turn.say(
+        "waitlist_joined",
+        service=ctx.service["name"],
+        from_local=local_time(wanted_from, tz),
+        until_local=local_time(wanted_to, tz),
+        time_zone=tz.key,
+    )
+    turn.set(step="done", status="closed")

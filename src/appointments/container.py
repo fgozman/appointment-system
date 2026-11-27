@@ -1,10 +1,14 @@
 """Process-wide services built at startup; tests replace ports through `AppOverrides`."""
 
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from appointments.adapters.chat_models import RegistryChatModelFactory
 from appointments.adapters.http_jwks import HttpJwksSource
 from appointments.adapters.keycloak_admin import KeycloakAdmin
 from appointments.adapters.providers import build_email, build_messaging
@@ -14,9 +18,12 @@ from appointments.auth.resolver import CredentialResolver, KeyRateLimits
 from appointments.auth.throttle import FixedWindowRateLimiter
 from appointments.auth.tokens import AccessTokenValidator, RealmConfig
 from appointments.config import Settings, realm_of
+from appointments.conversation.deps import Deps
+from appointments.conversation.graph import build_graph
+from appointments.conversation.registry import ModelRegistry
 from appointments.crypto import SecretBox
 from appointments.db.database import Database, EngineDatabase
-from appointments.ports.chat_model import ChatModelFactory, UnconfiguredChatModels
+from appointments.ports.chat_model import ChatModelFactory
 from appointments.ports.clock import Clock
 from appointments.ports.email import EmailPort
 from appointments.ports.identity_provider import IdentityProviderPort
@@ -25,6 +32,7 @@ from appointments.ports.random import RandomSource
 from appointments.ports.waitlist import CapacityFreedHook
 from appointments.services.client_verification import CODE_REQUEST_WINDOW
 from appointments.services.notices import Notices
+from appointments.services.sessions import Conversations
 from appointments.services.waitlist import Waitlist
 
 
@@ -38,6 +46,7 @@ class AppOverrides:
     email: EmailPort | None = None
     waitlist: CapacityFreedHook | None = None
     chat_models: ChatModelFactory | None = None
+    checkpointer: BaseCheckpointSaver[Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +61,7 @@ class Services:
     waitlist: CapacityFreedHook
     notices: Notices
     chat_models: ChatModelFactory
+    conversations: Conversations
     otp_limiter: FixedWindowRateLimiter
     secret_box: SecretBox | None = None  # None: webhook endpoints cannot be created
 
@@ -86,6 +96,11 @@ def build_services(
         allowed_algs=settings.allowed_algs,
         clock=clock,
     )
+    messaging = overrides.messaging or build_messaging(settings, http, clock)
+    waitlist = overrides.waitlist or Waitlist(clock, random, notices)
+    chat_models = overrides.chat_models or RegistryChatModelFactory(ModelRegistry(database, clock))
+    deps = Deps(database, clock, random, notices, waitlist, chat_models)
+    graph = build_graph(overrides.checkpointer or InMemorySaver())
     return Services(
         clock=clock,
         random=random,
@@ -109,11 +124,12 @@ def build_services(
             customers_realm=realm_of(settings.oidc_customers_issuer),
             clock=clock,
         ),
-        messaging=overrides.messaging or build_messaging(settings, http, clock),
+        messaging=messaging,
         email=overrides.email or build_email(settings, http),
-        waitlist=overrides.waitlist or Waitlist(clock, random, notices),
+        waitlist=waitlist,
         notices=notices,
-        chat_models=overrides.chat_models or UnconfiguredChatModels(),
+        chat_models=chat_models,
+        conversations=Conversations(graph, deps),
         otp_limiter=FixedWindowRateLimiter(clock, CODE_REQUEST_WINDOW),
         secret_box=(
             SecretBox.from_base64(settings.webhook_secret_encryption_key)

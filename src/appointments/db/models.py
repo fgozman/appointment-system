@@ -11,10 +11,12 @@ from typing import Any, ClassVar
 
 from sqlalchemy import (
     CHAR,
+    BigInteger,
     Boolean,
     FetchedValue,
     ForeignKey,
     ForeignKeyConstraint,
+    Identity,
     Index,
     Integer,
     LargeBinary,
@@ -564,7 +566,7 @@ class Message(Base):
     __tablename__ = "messages"
     __table_args__ = (
         tenant_ref("session_id", "sessions", ondelete="CASCADE"),
-        Index("messages_session", "session_id", "created_at"),
+        Index("messages_session", "session_id", "created_at", "seq"),  # 0012
     )
 
     id: Mapped[uuid.UUID] = _id()
@@ -574,6 +576,7 @@ class Message(Base):
     content: Mapped[str]
     external_id: Mapped[str | None]
     created_at: Mapped[datetime] = _created()
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True))  # write order, 0012
 
 
 class Appointment(Base):

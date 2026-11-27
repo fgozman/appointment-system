@@ -48,3 +48,18 @@ async def test_T_P7_02_the_api_and_the_worker_offer_freed_slots_to_the_waitlist(
     finally:
         await built.aclose()
         await engine.dispose()
+
+
+async def test_T_P8_01_the_api_builds_models_from_the_registry() -> None:
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from appointments.adapters.chat_models import RegistryChatModelFactory
+    from appointments.container import AppOverrides, build_services
+
+    engine = create_async_engine(DB)
+    try:
+        async with httpx.AsyncClient() as http:
+            services = build_services(Settings(database_url=DB), engine, http, AppOverrides())
+        assert isinstance(services.chat_models, RegistryChatModelFactory)
+    finally:
+        await engine.dispose()

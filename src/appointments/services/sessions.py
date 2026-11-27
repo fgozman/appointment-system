@@ -1,0 +1,276 @@
+"""Conversation sessions (SPEC 10.2 Conversation, Flow A): start, turns, read, close.
+
+A turn runs in three steps so no transaction stays open while a model thinks: (1) lock the
+open session, count the turn and record the client's message; (2) run the graph on the
+session's thread (nodes open their own short transactions); (3) record the replies and the
+session's new status. Transcripts never hold sensitive field answers.
+"""
+
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, cast
+
+from langchain_core.runnables import RunnableConfig
+from sqlalchemy import insert, select, text, update
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from appointments.conversation.deps import Deps
+from appointments.conversation.graph import Graph
+from appointments.conversation.state import State, turn_input
+from appointments.db.models import Appointment, Client, Message, Service, Session
+from appointments.domain.clients import ClientContact
+from appointments.errors import AppError, not_found
+from appointments.services import booking, clients, company_settings, no_shows, notifications
+
+SENSITIVE_PLACEHOLDER = "[sensitive]"
+FINAL = ("closed", "handed_off", "expired")
+
+
+@dataclass(frozen=True)
+class StartRequest:
+    channel: str
+    contact: ClientContact
+    client_name: str | None
+    language: str | None = None
+    first_message: str | None = None
+    consents: tuple[str, ...] = ()
+    preferred_channel: str | None = None
+
+
+@dataclass(frozen=True)
+class TurnResult:
+    session: dict[str, Any]
+    state: State
+    texts: list[str]
+    time_zone: str
+
+
+def _config(session: dict[str, Any]) -> RunnableConfig:
+    return {"configurable": {"thread_id": session["graph_thread_id"]}}
+
+
+class Conversations:
+    def __init__(self, graph: Graph, deps: Deps) -> None:
+        self._graph = graph
+        self._deps = deps
+
+    @property
+    def _now(self) -> datetime:
+        return self._deps.clock.now()
+
+    async def start(self, company_id: uuid.UUID, request: StartRequest) -> TurnResult:
+        """Flow A 1-2: find or create the client, refuse a blocked one (BR-15), greet."""
+        async with self._deps.database.tenant(company_id) as conn:
+            client = await clients.find_or_create(
+                conn, company_id, request.contact, request.client_name
+            )
+            no_shows.check_not_blocked(
+                await no_shows.client_standing(conn, client["id"], self._now)
+            )
+            company = await company_settings.get_settings(conn)
+            language = request.language or client["language"] or company["default_language"]
+            await self._client_preferences(conn, company_id, client["id"], request, language)
+            session = await self._insert_session(conn, company_id, client["id"], request, language)
+            services = await _services(conn)
+        base: dict[str, Any] = {
+            "company_id": str(company_id),
+            "session_id": str(session["id"]),
+            "client_id": str(client["id"]),
+            "channel": request.channel,
+            "language": language,
+            "status": "open",
+            "step": "intent",
+            "booking_data": {},
+            "unrecognised": 0,
+            "services": services,
+        }
+        state = await self._run(session, turn_input(event="start", **base))
+        texts = list(state["texts"])
+        transcript: list[tuple[str, str]] = [("assistant", t) for t in texts]
+        if request.first_message:
+            transcript.append(("client", request.first_message))
+            state = await self._run(session, turn_input(inbound=request.first_message))
+            texts += state["texts"]
+            transcript += [("assistant", t) for t in state["texts"]]
+        session = await self._finish(company_id, session["id"], state, transcript, turned=False)
+        return TurnResult(session, state, texts, company["time_zone"])
+
+    async def _client_preferences(
+        self,
+        conn: AsyncConnection,
+        company_id: uuid.UUID,
+        client_id: uuid.UUID,
+        request: StartRequest,
+        language: str,
+    ) -> None:
+        """BR-13 (language on the client), BR-12 (consents given when starting)."""
+        values: dict[str, Any] = {"language": language, "last_activity_at": self._now}
+        if request.preferred_channel is not None:
+            values["preferred_channel"] = request.preferred_channel
+        await conn.execute(update(Client).where(Client.id == client_id).values(**values))
+        await notifications.record_consents(
+            conn, company_id, client_id, request.consents, "conversation", self._now
+        )
+
+    async def _insert_session(
+        self,
+        conn: AsyncConnection,
+        company_id: uuid.UUID,
+        client_id: uuid.UUID,
+        request: StartRequest,
+        language: str,
+    ) -> dict[str, Any]:
+        result = await conn.execute(
+            insert(Session)
+            .values(
+                company_id=company_id,
+                client_id=client_id,
+                channel=request.channel,
+                language=language,
+                graph_thread_id=text("gen_random_uuid()::text"),
+                started_at=self._now,
+                last_activity_at=self._now,
+            )
+            .returning(Session)
+        )
+        return dict(result.mappings().one())
+
+    async def message(
+        self,
+        company_id: uuid.UUID,
+        session_id: uuid.UUID,
+        text_in: str | None,
+        quick_reply_id: str | None,
+    ) -> TurnResult:
+        async with self._deps.database.tenant(company_id) as conn:
+            session = await _open_session(conn, session_id)
+            services = await _services(conn)
+            tz = (await company_settings.get_settings(conn))["time_zone"]
+        current = cast(State, (await self._graph.aget_state(_config(session))).values)
+        _check_quick_reply(current, quick_reply_id)
+        state = await self._run(
+            session, turn_input(inbound=text_in, quick_reply=quick_reply_id, services=services)
+        )
+        transcript = [("client", _transcribed(current, text_in, quick_reply_id))]
+        transcript += [("assistant", t) for t in state["texts"]]
+        session = await self._finish(company_id, session_id, state, transcript, turned=True)
+        return TurnResult(session, state, list(state["texts"]), tz)
+
+    async def _run(self, session: dict[str, Any], values: dict[str, Any]) -> State:
+        result = await self._graph.ainvoke(
+            cast(State, values), _config(session), context=self._deps
+        )
+        return cast(State, result)
+
+    async def _finish(
+        self,
+        company_id: uuid.UUID,
+        session_id: uuid.UUID,
+        state: State,
+        transcript: Sequence[tuple[str, str]],
+        turned: bool,
+    ) -> dict[str, Any]:
+        now = self._now
+        async with self._deps.database.tenant(company_id) as conn:
+            for role, content in transcript:
+                await conn.execute(
+                    insert(Message).values(
+                        company_id=company_id,
+                        session_id=session_id,
+                        role=role,
+                        content=content,
+                        created_at=now,
+                    )
+                )
+            status = state.get("status") or "open"
+            values: dict[str, Any] = {"status": status, "last_activity_at": now}
+            if turned:
+                values["turns"] = Session.turns + 1
+            if status in FINAL:
+                values["ended_at"] = now
+            result = await conn.execute(
+                update(Session).where(Session.id == session_id).values(**values).returning(Session)
+            )
+            return dict(result.mappings().one())
+
+    async def get(
+        self, company_id: uuid.UUID, session_id: uuid.UUID
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        async with self._deps.database.tenant(company_id) as conn:
+            session = await _session(conn, session_id)
+            query = (
+                select(Message.role, Message.content, Message.created_at)
+                .where(Message.session_id == session_id)
+                .order_by(Message.created_at, Message.seq)
+            )
+            messages = [dict(r) for r in (await conn.execute(query)).mappings()]
+        return session, messages
+
+    async def close(self, company_id: uuid.UUID, session_id: uuid.UUID) -> dict[str, Any]:
+        """Releases the session's holds; closing a finished session changes nothing."""
+        async with self._deps.database.tenant(company_id) as conn:
+            session = await _session(conn, session_id, lock=True)
+            if session["status"] != "open":
+                return session
+            return await close_session(conn, session, "closed", self._now, self._deps)
+
+
+async def close_session(
+    conn: AsyncConnection, session: dict[str, Any], status: str, now: datetime, deps: Deps
+) -> dict[str, Any]:
+    holds = await conn.execute(
+        select(Appointment.id).where(
+            Appointment.session_id == session["id"], Appointment.status == "held"
+        )
+    )
+    for hold_id in holds.scalars().all():
+        await booking.release_hold(conn, hold_id, now, deps.waitlist)
+    result = await conn.execute(
+        update(Session)
+        .where(Session.id == session["id"])
+        .values(status=status, ended_at=now, last_activity_at=now)
+        .returning(Session)
+    )
+    return dict(result.mappings().one())
+
+
+async def _session(
+    conn: AsyncConnection, session_id: uuid.UUID, lock: bool = False
+) -> dict[str, Any]:
+    query = select(Session).where(Session.id == session_id)
+    if lock:
+        query = query.with_for_update()
+    row = (await conn.execute(query)).mappings().one_or_none()
+    if row is None:
+        raise not_found()
+    return dict(row)
+
+
+async def _open_session(conn: AsyncConnection, session_id: uuid.UUID) -> dict[str, Any]:
+    session = await _session(conn, session_id, lock=True)
+    if session["status"] != "open":
+        raise AppError(409, "session_closed", "the session is closed")
+    return session
+
+
+async def _services(conn: AsyncConnection) -> list[dict[str, str]]:
+    query = select(Service.id, Service.name).where(Service.active.is_(True)).order_by(Service.name)
+    return [{"id": str(r.id), "name": r.name} for r in await conn.execute(query)]
+
+
+def _check_quick_reply(state: State, quick_reply_id: str | None) -> None:
+    if quick_reply_id is None:
+        return
+    offered = {q["id"] for q in (state.get("prompt") or {}).get("quick_replies", [])}
+    if quick_reply_id not in offered:
+        raise AppError(422, "invalid_request", "quick_reply_id was not offered")
+
+
+def _transcribed(state: State, text_in: str | None, quick_reply_id: str | None) -> str:
+    if quick_reply_id is not None:
+        return f"[{quick_reply_id}]"
+    if state.get("step") == "ask_field" and state.get("asking_sensitive"):
+        return SENSITIVE_PLACEHOLDER
+    return text_in or ""

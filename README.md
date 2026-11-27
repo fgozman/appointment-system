@@ -59,9 +59,16 @@ docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM`, `TWILIO_SMS_FROM` | — | WhatsApp and SMS through Twilio once all four are set; the auth token also verifies `/v1/inbound/twilio/*` |
 | `BREVO_API_KEY`, `EMAIL_FROM` | — | Email through Brevo once both are set |
 | `BREVO_WEBHOOK_TOKEN` | — | Bearer token Brevo sends to `/v1/inbound/brevo/events` |
+| `ANTHROPIC_API_KEY` | — | Models with provider `anthropic` (development, test data only) |
+| `OPENAI_API_KEY` | — | Models with provider `openai_compatible` (Mistral, vLLM …; the URL is the registry `base_url`) |
+| `AWS_REGION` (+ AWS default credentials) | — | Models with provider `bedrock` (an EU region) |
+| `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` (+ Google default credentials) | — | Models with provider `vertex` (an EU location) |
 
 Signing keys are fetched from `<issuer>/protocol/openid-connect/certs` and cached for 10 minutes.
-Further variables (models, Langfuse) arrive with later phases; see DEPLOYMENT.md 6.1.
+Which model each conversation node uses comes from the model registry (`/v1/model-registry`,
+global rows plus company overrides, cached 60 s); the provider credentials above are read by the
+LangChain clients. A node without a registry row has no model and the conversation degrades
+(no answer from the model, escalation, or the fixed texts). Langfuse variables arrive in Phase 9.
 Until the Twilio and Brevo adapters are configured, every send fails and is logged without details.
 
 ## Operations endpoints
@@ -123,6 +130,16 @@ Migration `0005` adds `SECURITY DEFINER` auth lookups (executable only by `app_a
 `0006` lets the key lookup return `last_used_at` (updated at most once a minute);
 `0007` adds `client_tokens` (hashed client tokens issued after a one-time code, SPEC BR-07).
 `0011` lets waitlist offers name their slot and go out without a hold (`waitlist_first` off).
+`0012` orders conversation transcripts (`messages.seq`).
+
+## Conversation
+
+`POST /v1/sessions` (scope `conversation`) starts a booking conversation and returns a `SessionTurn`:
+the assistant's messages, quick replies (services, resources, slots, confirm/change, waitlist),
+slots with fee and time zone, the summary to confirm, and the booked appointment. Answer with
+`POST /v1/sessions/{id}/messages` (`{text}` or `{quick_reply_id}`); `GET /v1/sessions/{id}` (also
+`staff`) returns the transcript; `POST /v1/sessions/{id}/close` releases the session's holds.
+The graph (`src/appointments/conversation/`) is checkpointed per session thread.
 
 Until Phase 5 adds the Twilio and Brevo adapters, the API runs with unconfigured messaging and
 email adapters that refuse every send, so one-time codes are not delivered outside tests.

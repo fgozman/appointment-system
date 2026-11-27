@@ -36,10 +36,30 @@ class FakeChatModel:
 
 
 class FakeChatModelFactory:
+    """One scripted model per node (`for_node_model`), else the shared `model`; escalations
+    get `escalation`."""
+
     def __init__(self, model: FakeChatModel | None = None) -> None:
         self.model = model or FakeChatModel()
+        self.escalation = FakeChatModel()
+        self.nodes: dict[str, FakeChatModel] = {}
         self.calls: list[tuple[str, uuid.UUID]] = []
+        self.unavailable: set[str] = set()
 
-    async def for_node(self, node: str, company_id: uuid.UUID) -> ChatModel:
-        self.calls.append((node, company_id))
-        return self.model
+    def for_node_model(self, node: str) -> FakeChatModel:
+        return self.nodes.setdefault(node, FakeChatModel())
+
+    async def for_node(
+        self, node: str, company_id: uuid.UUID, escalation: bool = False
+    ) -> ChatModel:
+        self.calls.append((f"{node}:escalation" if escalation else node, company_id))
+        if node in self.unavailable:
+            raise ModelUnavailableError(f"{node} unavailable")
+        if escalation:
+            return self.escalation
+        return self.nodes.get(node, self.model)
+
+    def prompts(self) -> list[Prompt]:
+        """Every prompt any model of this factory received."""
+        models = [self.model, self.escalation, *self.nodes.values()]
+        return [call for model in models for call in model.calls]

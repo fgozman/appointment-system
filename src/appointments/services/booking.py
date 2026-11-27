@@ -37,6 +37,8 @@ class HoldRequest:
     party_size: int | None
     contact: ClientContact
     client_name: str | None
+    created_via: str = "api"
+    session_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -87,7 +89,8 @@ async def create_hold(
                 "status": "held",
                 "hold_purpose": "client",
                 "hold_expires_at": now + timedelta(minutes=ctx.policy.hold_minutes),
-                "created_via": "api",
+                "created_via": request.created_via,
+                "session_id": request.session_id,
             },
             random,
         )

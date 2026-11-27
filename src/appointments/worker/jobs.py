@@ -20,6 +20,7 @@ from appointments.services import (
     deadlines,
     notifications,
     reminders,
+    waitlist,
     webhooks,
 )
 from appointments.services.notices import Notices
@@ -79,6 +80,26 @@ async def apply_deadline(conn: AsyncConnection, deps: WorkerDeps) -> bool:
     return True
 
 
+async def time_out_offer(conn: AsyncConnection, deps: WorkerDeps) -> bool:
+    now = deps.clock.now()
+    offer = await waitlist.claim_timed_out(conn, now)
+    if offer is None:
+        return False
+    await apply_tenant_context(conn, offer["company_id"])
+    await waitlist.time_out(conn, offer["id"], now, deps.notices)
+    return True
+
+
+async def expire_waitlist_entry(conn: AsyncConnection, deps: WorkerDeps) -> bool:
+    now = deps.clock.now()
+    entry = await waitlist.claim_expired_entry(conn, now)
+    if entry is None:
+        return False
+    await apply_tenant_context(conn, entry["company_id"])
+    await waitlist.expire_entry(conn, entry, now, deps.notices)
+    return True
+
+
 async def deliver_webhook(conn: AsyncConnection, deps: WorkerDeps) -> bool:
     if deps.webhooks is None or deps.secret_box is None:
         return False
@@ -102,11 +123,14 @@ async def queue_daily_agenda(conn: AsyncConnection, deps: WorkerDeps) -> bool:
 
 
 # Jobs that queue notifications run before the notification job: one pass sends them.
+# Offer timeouts run before hold expiry: they extend a waitlist hold for the next round.
 JOBS: tuple[tuple[str, Job], ...] = (
+    ("waitlist_offers", time_out_offer),
     ("holds", expire_hold),
     ("deadlines", apply_deadline),
     ("reminders", send_reminder),
     ("daily_agenda", queue_daily_agenda),
+    ("waitlist_entries", expire_waitlist_entry),
     ("notifications", send_notification),
     ("webhooks", deliver_webhook),
 )

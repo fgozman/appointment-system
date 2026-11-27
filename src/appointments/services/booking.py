@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from appointments.db.errors import EXCLUSION_VIOLATION, sqlstate
-from appointments.db.models import Appointment, Client, Reminder
+from appointments.db.models import Appointment, Client, Reminder, WaitlistOffer
 from appointments.db.repositories.appointments import insert_appointment
 from appointments.domain import booking as rules
 from appointments.domain import no_shows as no_show_rules
@@ -101,19 +101,31 @@ async def create_hold(
 async def _is_free_slot(
     conn: AsyncConnection, ctx: Context, request: HoldRequest, now: datetime
 ) -> bool:
+    return await is_free_slot(
+        conn, ctx, request.resource_id, request.start, request.party_size, now
+    )
+
+
+async def is_free_slot(
+    conn: AsyncConnection,
+    ctx: Context,
+    resource_id: uuid.UUID,
+    start: datetime,
+    party_size: int | None,
+    now: datetime,
+) -> bool:
+    """`start` is a slot of the resource as `GET /v1/availability` computes it."""
     found = await find_slots(
         conn,
         ctx,
-        resource_ids=[request.resource_id],
-        window_from=request.start,
-        window_to=request.start + timedelta(seconds=1),
-        party_size=request.party_size,
+        resource_ids=[resource_id],
+        window_from=start,
+        window_to=start + timedelta(seconds=1),
+        party_size=party_size,
         limit=1,
         now=now,
     )
-    return any(
-        s.start == request.start and s.resource_id == request.resource_id for s in found.slots
-    )
+    return any(s.start == start and s.resource_id == resource_id for s in found.slots)
 
 
 async def _slot_taken(
@@ -149,8 +161,8 @@ async def commit(
     hold = await _live_hold(conn, request.hold_id, now)
     status = checked_transition(hold["status"], "booked")
     ctx = await service_context(conn, hold["service_id"])
-    await _check_booking_rules(conn, ctx, hold, request.booking_data, now)
-    changes = _booking(ctx, status, request.booking_data, now)
+    await check_booking_rules(conn, ctx, hold, request.booking_data, now)
+    changes = booking_changes(ctx, status, request.booking_data, now)
     row = await _update(conn, hold, changes, now)
     if request.preferred_channel is not None:
         await conn.execute(
@@ -161,12 +173,12 @@ async def commit(
     await notifications.record_consents(
         conn, row["company_id"], row["client_id"], request.consents, "api", now
     )
-    await _after_booking(conn, row, ctx, "booking_confirmed", now, notices)
+    await after_booking(conn, row, ctx, "booking_confirmed", now, notices)
     await webhooks.emit_appointment(conn, "appointment.booked", row, now)
     return Booked(row, ctx)
 
 
-async def _after_booking(
+async def after_booking(
     conn: AsyncConnection,
     row: dict[str, Any],
     ctx: Context,
@@ -190,7 +202,7 @@ async def _live_hold(conn: AsyncConnection, hold_id: uuid.UUID, now: datetime) -
     return hold
 
 
-def _booking(
+def booking_changes(
     ctx: Context, status: str, booking_data: dict[str, Any], now: datetime
 ) -> dict[str, Any]:
     """Columns set when a hold becomes `booked`, with the fee snapshot (BR-14)."""
@@ -204,7 +216,7 @@ def _booking(
     }
 
 
-async def _check_booking_rules(
+async def check_booking_rules(
     conn: AsyncConnection,
     ctx: Context,
     hold: dict[str, Any],
@@ -434,10 +446,10 @@ async def reschedule(
         {"status": cancelled_status, "cancelled_at": now, "cancel_reason": "rescheduled"},
         now,
     )
-    changes = _booking(ctx, booked_status, old["booking_data"], now)
+    changes = booking_changes(ctx, booked_status, old["booking_data"], now)
     new = await _update(conn, hold, changes | {"rescheduled_from_id": old["id"]}, now)
     await _released(conn, cancelled, waitlist)
-    await _after_booking(conn, new, ctx, "rescheduled", now, notices)
+    await after_booking(conn, new, ctx, "rescheduled", now, notices)
     await webhooks.emit_appointment(conn, "appointment.rescheduled", new, now)
     return Booked(new, ctx)
 
@@ -479,16 +491,33 @@ async def auto_cancel(
 
 
 async def claim_expired_hold(conn: AsyncConnection, now: datetime) -> dict[str, Any] | None:
-    """BR-04 job: one hold past its expiry, locked, skipping rows other workers hold."""
+    """BR-04 job: one hold past its expiry, locked, skipping rows other workers hold. A
+    waitlist hold with open offers is left to the offer-timeout job, which decides
+    whether the next entries get it (Flow D 6)."""
+    open_offers = (
+        select(WaitlistOffer.id)
+        .where(WaitlistOffer.hold_id == Appointment.id, WaitlistOffer.status == "open")
+        .exists()
+    )
     query = (
         select(Appointment)
-        .where(Appointment.status == "held", Appointment.hold_expires_at <= now)
+        .where(Appointment.status == "held", Appointment.hold_expires_at <= now, ~open_offers)
         .order_by(Appointment.hold_expires_at, Appointment.id)
         .limit(1)
         .with_for_update(skip_locked=True)
     )
     row = (await conn.execute(query)).mappings().one_or_none()
     return None if row is None else dict(row)
+
+
+async def lock(conn: AsyncConnection, appointment_id: uuid.UUID) -> dict[str, Any] | None:
+    return await _locked(conn, appointment_id)
+
+
+async def update_appointment(
+    conn: AsyncConnection, row: dict[str, Any], changes: dict[str, Any], now: datetime
+) -> dict[str, Any]:
+    return await _update(conn, row, changes, now)
 
 
 async def expire_hold(

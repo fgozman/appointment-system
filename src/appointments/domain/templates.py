@@ -22,6 +22,7 @@ TemplateKey = Literal[
     "changed_by_company",
     "waitlist_joined",
     "waitlist_offer",
+    "waitlist_offer_taken",
     "waitlist_expired",
     "verification_code",
     "staff_alert",
@@ -54,6 +55,8 @@ KEY_PLACEHOLDERS: Mapping[str, frozenset[str]] = {
     "staff_alert": frozenset({"alert_kind", "summary", "client_contact"}),
     "daily_agenda": frozenset({"agenda"}),
     "which_appointment": frozenset({"appointments"}),
+    "waitlist_joined": frozenset({"waitlist_from", "waitlist_until"}),
+    "waitlist_expired": frozenset({"waitlist_from", "waitlist_until"}),
 }
 # Placeholders that would reveal a sensitive service (a specialty) on SMS or a lock screen.
 SENSITIVE_PLACEHOLDERS = frozenset({"service", "resource"})
@@ -143,6 +146,7 @@ _SUBJECTS = {
     "changed_by_company": "{{company}}: your appointment changed",
     "waitlist_joined": "{{company}}: you are on the waitlist",
     "waitlist_offer": "{{company}}: a slot is free",
+    "waitlist_offer_taken": "{{company}}: the slot was taken",
     "waitlist_expired": "{{company}}: waitlist ended",
     "verification_code": "{{company}}: your verification code",
     "staff_alert": "{{company}}: {{alert_kind}}",
@@ -168,11 +172,21 @@ _BODIES = {
         f"{{{{company}}}} had to change {{{{reference_code}}}} ({_DETAILS}). "
         "Reschedule: {{reschedule_link}}"
     ),
-    "waitlist_joined": "{{company}}: you are on the waitlist for {{service}}.",
+    "waitlist_joined": (
+        "{{company}}: you are on the waitlist for {{service}} from {{waitlist_from}} to "
+        "{{waitlist_until}} ({{time_zone}}). It stays active until {{waitlist_until}}; "
+        "to leave it, contact {{company}}."
+    ),
     "waitlist_offer": (
         f"{{{{company}}}}: {_DETAILS} is free. Answer before {{{{offer_deadline}}}}."
     ),
-    "waitlist_expired": "{{company}}: your waitlist request for {{service}} has ended.",
+    "waitlist_offer_taken": (
+        f"{{{{company}}}}: {_DETAILS} has been taken by someone else. You stay on the waitlist."
+    ),
+    "waitlist_expired": (
+        "{{company}}: your waitlist request for {{service}} ended on {{waitlist_until}} "
+        "({{time_zone}}). You are welcome to book again."
+    ),
     "verification_code": (
         "{{company}}: your verification code is {{code}}. It is valid for {{code_minutes}} minutes."
     ),

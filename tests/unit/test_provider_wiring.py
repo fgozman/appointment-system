@@ -28,3 +28,23 @@ def test_P5_unconfigured_until_every_variable_is_set() -> None:
     )
     assert isinstance(build_messaging(full, http, SystemClock()), TwilioMessaging)
     assert isinstance(build_email(full, http), BrevoEmail)
+
+
+async def test_T_P7_02_the_api_and_the_worker_offer_freed_slots_to_the_waitlist() -> None:
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from appointments.container import AppOverrides, build_services
+    from appointments.services.waitlist import Waitlist
+    from appointments.worker import process
+
+    settings = Settings(database_url=DB)
+    engine = create_async_engine(DB)
+    async with httpx.AsyncClient() as http:
+        services = build_services(settings, engine, http, AppOverrides())
+    built = process.build(settings)
+    try:
+        assert isinstance(services.waitlist, Waitlist)
+        assert isinstance(built.worker.deps.waitlist, Waitlist)
+    finally:
+        await built.aclose()
+        await engine.dispose()

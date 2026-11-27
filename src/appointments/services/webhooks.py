@@ -188,3 +188,28 @@ async def retry(conn: AsyncConnection, delivery_id: uuid.UUID, now: datetime) ->
         .returning(WebhookDelivery)
     )
     return dict(result.mappings().one())
+
+
+async def emit_offer(
+    conn: AsyncConnection,
+    event_type: str,
+    offer: Mapping[str, Any],
+    entry: Mapping[str, Any],
+    now: datetime,
+) -> None:
+    """`waitlist.offer_sent|offer_accepted|offer_expired` (times in the company zone)."""
+    company = await notifications.company_row(conn, offer["company_id"])
+    tz = ZoneInfo(company["time_zone"])
+    data = {
+        "id": str(offer["id"]),
+        "entry_id": str(offer["entry_id"]),
+        "client_id": str(entry["client_id"]),
+        "service_id": str(entry["service_id"]),
+        "resource_id": str(offer["resource_id"]),
+        "start": offer["period"].lower.astimezone(tz).isoformat(),
+        "end": offer["period"].upper.astimezone(tz).isoformat(),
+        "time_zone": tz.key,
+        "status": offer["status"],
+        "expires_at": offer["expires_at"].astimezone(tz).isoformat(),
+    }
+    await emit(conn, offer["company_id"], event_type, data, now)

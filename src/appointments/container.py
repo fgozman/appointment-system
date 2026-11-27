@@ -22,9 +22,10 @@ from appointments.ports.email import EmailPort
 from appointments.ports.identity_provider import IdentityProviderPort
 from appointments.ports.messaging import MessagingPort
 from appointments.ports.random import RandomSource
-from appointments.ports.waitlist import CapacityFreedHook, NoWaitlist
+from appointments.ports.waitlist import CapacityFreedHook
 from appointments.services.client_verification import CODE_REQUEST_WINDOW
 from appointments.services.notices import Notices
+from appointments.services.waitlist import Waitlist
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,8 @@ def build_services(
     platform_engine: AsyncEngine | None = None,
 ) -> Services:
     clock = overrides.clock or SystemClock()
+    random = overrides.random or SystemRandomSource()
+    notices = Notices(settings.public_base_url)
     database = overrides.database or EngineDatabase(engine, platform_engine)
 
     def realm(name: str, issuer: str, clients: frozenset[str]) -> RealmConfig:
@@ -85,7 +88,7 @@ def build_services(
     )
     return Services(
         clock=clock,
-        random=overrides.random or SystemRandomSource(),
+        random=random,
         database=database,
         resolver=CredentialResolver(
             validator,
@@ -108,8 +111,8 @@ def build_services(
         ),
         messaging=overrides.messaging or build_messaging(settings, http, clock),
         email=overrides.email or build_email(settings, http),
-        waitlist=overrides.waitlist or NoWaitlist(),
-        notices=Notices(settings.public_base_url),
+        waitlist=overrides.waitlist or Waitlist(clock, random, notices),
+        notices=notices,
         chat_models=overrides.chat_models or UnconfiguredChatModels(),
         otp_limiter=FixedWindowRateLimiter(clock, CODE_REQUEST_WINDOW),
         secret_box=(

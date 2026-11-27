@@ -11,12 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from appointments.adapters.http_webhooks import HttpWebhookSender
 from appointments.adapters.providers import build_email, build_messaging
 from appointments.adapters.system_clock import SystemClock
+from appointments.adapters.system_random import SystemRandomSource
 from appointments.config import Settings
 from appointments.crypto import SecretBox
 from appointments.db.session import create_engine
 from appointments.observability.logging import configure_logging
-from appointments.ports.waitlist import NoWaitlist
 from appointments.services.notices import Notices
+from appointments.services.waitlist import Waitlist
 from appointments.worker.jobs import WorkerDeps
 from appointments.worker.metrics import MetricsServer
 from appointments.worker.runner import EngineJobsDatabase, Worker
@@ -39,12 +40,13 @@ def build(settings: Settings) -> Built:
     http = httpx.AsyncClient()
     clock = SystemClock()
     key = settings.webhook_secret_encryption_key
+    notices = Notices(settings.public_base_url)
     deps = WorkerDeps(
         clock=clock,
         messaging=build_messaging(settings, http, clock),
         email=build_email(settings, http),
-        notices=Notices(settings.public_base_url),
-        waitlist=NoWaitlist(),
+        notices=notices,
+        waitlist=Waitlist(clock, SystemRandomSource(), notices),
         webhooks=HttpWebhookSender(http),
         secret_box=SecretBox.from_base64(key) if key else None,
     )

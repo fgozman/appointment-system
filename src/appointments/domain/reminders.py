@@ -63,3 +63,10 @@ def reminder_schedule(
         send_at = shift_out_of_quiet_hours(planned, appointment_start, quiet)
         schedule.append((offset, max(send_at, now)))
     return schedule
+
+
+def after_quiet_hours(moment: datetime, quiet: QuietHours) -> datetime:
+    """`moment`, or the end of the quiet hours it falls in (waitlist offers, T-P7-10)."""
+    if not in_quiet_hours(moment, quiet):
+        return moment
+    return _quiet_period(moment, quiet)[1]

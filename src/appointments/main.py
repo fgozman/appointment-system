@@ -30,6 +30,7 @@ from appointments.api import (
     staff_appointments,
     stay_rules,
     users,
+    waitlist,
     webhooks,
 )
 from appointments.api.errors import PROBLEM_RESPONSES, install_error_handlers
@@ -107,6 +108,7 @@ def create_app(
         availability,
         holds,
         appointments,
+        waitlist,
         staff_appointments,
         clients,
         inbox,

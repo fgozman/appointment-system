@@ -100,9 +100,10 @@ uv run appointments worker --once   # one pass over every job, then exit
 docker compose --profile worker up -d --build worker   # the worker as a container (local stack)
 ```
 
-Jobs per pass: expired holds, confirmation deadlines, reminders, daily agenda (18:00 company
-time), notifications, webhook deliveries. `DATABASE_URL` must connect as `app_jobs` (BYPASSRLS); jobs claim rows with
-`FOR UPDATE SKIP LOCKED`, so several workers can run at once. Notifications are queued in the
+Jobs per pass: waitlist offer timeouts, expired holds, confirmation deadlines, reminders,
+daily agenda (18:00 company time), waitlist entry expiry, notifications, webhook deliveries.
+`DATABASE_URL` must connect as `app_jobs` (BYPASSRLS); jobs claim rows with
+`FOR UPDATE SKIP LOCKED` (waitlist offers lock their slot first), so several workers can run at once. Notifications are queued in the
 transaction that causes them (an outbox) and sent by the worker with the fallback of SPEC 9.
 
 ## Provider callbacks
@@ -121,6 +122,7 @@ The API must connect as `app_api` (not the owner) for row-level security to appl
 Migration `0005` adds `SECURITY DEFINER` auth lookups (executable only by `app_api`) and `idempotency_keys`;
 `0006` lets the key lookup return `last_used_at` (updated at most once a minute);
 `0007` adds `client_tokens` (hashed client tokens issued after a one-time code, SPEC BR-07).
+`0011` lets waitlist offers name their slot and go out without a hold (`waitlist_first` off).
 
 Until Phase 5 adds the Twilio and Brevo adapters, the API runs with unconfigured messaging and
 email adapters that refuse every send, so one-time codes are not delivered outside tests.

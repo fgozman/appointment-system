@@ -89,25 +89,36 @@ async def record_consents(
 
 
 # Sent in the company's fallback order, not to the preferred channel first (SPEC 9 table).
-FALLBACK_ORDER_KEYS = frozenset({"reminder", "waitlist_offer"})
+FALLBACK_ORDER_KEYS = frozenset({"reminder", "waitlist_offer", "waitlist_offer_taken"})
 
 
-async def notify_client(
-    conn: AsyncConnection, client_id: uuid.UUID, message: Message, now: datetime
-) -> uuid.UUID | None:
+async def client_routes(conn: AsyncConnection, client_id: uuid.UUID, key: str) -> list[Route]:
     """Preferred channel (except for `FALLBACK_ORDER_KEYS`), then the company fallback
-    order, each needing consent and a contact (BR-12). None found: nothing is queued and
-    the fact is logged."""
+    order, each needing consent and a contact (BR-12)."""
     client = await client_row(conn, client_id)
     company = await company_row(conn, client["company_id"])
-    preferred = None if message.key in FALLBACK_ORDER_KEYS else client["preferred_channel"]
-    found = routes(
+    preferred = None if key in FALLBACK_ORDER_KEYS else client["preferred_channel"]
+    return routes(
         preferred,
         company["notification_fallback"],
         await consents(conn, client_id),
         client["phone_e164"],
         client["email"],
     )
+
+
+async def notify_client(
+    conn: AsyncConnection,
+    client_id: uuid.UUID,
+    message: Message,
+    now: datetime,
+    send_after: datetime | None = None,
+) -> uuid.UUID | None:
+    """On the routes of `client_routes`; none found: nothing is queued and the fact is
+    logged. `send_after` delays the send (default: now)."""
+    client = await client_row(conn, client_id)
+    company = await company_row(conn, client["company_id"])
+    found = await client_routes(conn, client_id, message.key)
     if not found:
         log.info(
             "notification not sent: no channel with consent",
@@ -115,7 +126,9 @@ async def notify_client(
         )
         return None
     language = client["language"] or company["default_language"]
-    return await queue(conn, company["id"], client_id, found, message, language, now)
+    return await queue(
+        conn, company["id"], client_id, found, message, language, now, send_after or now
+    )
 
 
 async def reply_to_client(
@@ -136,6 +149,7 @@ async def queue(
     message: Message,
     language: str,
     now: datetime,
+    send_after: datetime | None = None,
 ) -> uuid.UUID:
     first, *rest = found
     result = await conn.execute(
@@ -152,7 +166,7 @@ async def queue(
             variables=dict(message.values),
             fallback=[{"channel": r.channel, "to": r.to} for r in rest],
             sensitive=message.sensitive,
-            send_after=now,
+            send_after=send_after or now,
             created_at=now,
             updated_at=now,
         )

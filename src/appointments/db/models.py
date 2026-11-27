@@ -681,6 +681,11 @@ class WaitlistEntry(Base):
         tenant_ref("resource_id", "resources"),
         tenant_ref("fulfilled_appointment_id", "appointments"),
         Index("waitlist_entries_service", "company_id", "service_id", "status"),
+        Index(
+            "waitlist_entries_active_expiry",
+            "expires_at",
+            postgresql_where=text("status IN ('waiting', 'offered')"),
+        ),  # 0011
     )
 
     id: Mapped[uuid.UUID] = _id()
@@ -704,17 +709,23 @@ class WaitlistOffer(Base):
         UniqueConstraint("company_id", "id"),
         tenant_ref("entry_id", "waitlist_entries", ondelete="CASCADE"),
         tenant_ref("hold_id", "appointments"),
+        tenant_ref("resource_id", "resources"),
         Index(
             "waitlist_offers_open",
             "expires_at",
             postgresql_where=text("status = 'open'::waitlist_offer_status"),
         ),
+        Index("waitlist_offers_entry", "entry_id"),
+        Index("waitlist_offers_hold", "hold_id"),
+        Index("waitlist_offers_slot", "resource_id", func.lower(text("period"))),  # 0011
     )
 
     id: Mapped[uuid.UUID] = _id()
     company_id: Mapped[uuid.UUID] = _company()
     entry_id: Mapped[uuid.UUID]
-    hold_id: Mapped[uuid.UUID]
+    hold_id: Mapped[uuid.UUID | None]  # None: `waitlist_first` off (migration 0011)
+    resource_id: Mapped[uuid.UUID]
+    period: Mapped[Range[datetime]] = mapped_column(TSTZRANGE)
     status: Mapped[str] = _enum_col(WaitlistOfferStatus, "open")
     offered_at: Mapped[datetime]
     expires_at: Mapped[datetime]

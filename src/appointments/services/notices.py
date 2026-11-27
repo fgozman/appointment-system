@@ -30,12 +30,67 @@ class Notices:
     async def message(
         self, conn: AsyncConnection, key: str, appointment: Mapping[str, Any]
     ) -> Message:
-        company = await notifications.company_row(conn, appointment["company_id"])
-        service = await _one(conn, Service, appointment["service_id"])
-        resource = await _one(conn, Resource, appointment["resource_id"])
+        values, sensitive = await self._values(
+            conn,
+            appointment["company_id"],
+            appointment["service_id"],
+            appointment["resource_id"],
+            appointment["period"].lower,
+            fee_text(appointment["fee_amount"], appointment["fee_currency"]),
+            appointment["reference_code"],
+        )
+        return Message(
+            key,
+            values,
+            sensitive=sensitive,
+            appointment_id=appointment["id"],
+            detail={"appointment_id": str(appointment["id"])},
+        )
+
+    async def offer_message(
+        self, conn: AsyncConnection, key: str, offer: Mapping[str, Any], service_id: uuid.UUID
+    ) -> Message:
+        """`waitlist_offer` / `waitlist_offer_taken`: the offered slot with the service's
+        current fee and the offer deadline (local time and zone)."""
+        service = await _one(conn, Service, service_id)
+        values, sensitive = await self._values(
+            conn,
+            offer["company_id"],
+            service_id,
+            offer["resource_id"],
+            offer["period"].lower,
+            fee_text(service["fee_amount"], service["fee_currency"]),
+            "",
+        )
+        values["offer_deadline"] = (
+            f"{local_time(offer['expires_at'], ZoneInfo(values['time_zone']))} "
+            f"({values['time_zone']})"
+        )
+        return Message(
+            key,
+            values,
+            sensitive=sensitive,
+            appointment_id=offer["hold_id"],
+            waitlist_offer_id=offer["id"],
+            detail={"waitlist_offer_id": str(offer["id"])},
+        )
+
+    async def _values(
+        self,
+        conn: AsyncConnection,
+        company_id: uuid.UUID,
+        service_id: uuid.UUID,
+        resource_id: uuid.UUID,
+        start: datetime,
+        fee: str,
+        reference_code: str,
+    ) -> tuple[dict[str, str], bool]:
+        """Placeholder values of a slot (SPEC 9) and whether its service is sensitive."""
+        company = await notifications.company_row(conn, company_id)
+        service = await _one(conn, Service, service_id)
+        resource = await _one(conn, Resource, resource_id)
         tz = ZoneInfo(company["time_zone"])
-        start = appointment["period"].lower
-        link = self.link(appointment["reference_code"])
+        link = self.link(reference_code) if reference_code else ""
         values = {
             "company": company["name"],
             "service": service["name"],
@@ -43,18 +98,35 @@ class Notices:
             "start_local": local_time(start, tz),
             "time_zone": tz.key,
             "location": await _location(conn, resource, start, tz),
-            "fee": fee_text(appointment["fee_amount"], appointment["fee_currency"]),
-            "reference_code": appointment["reference_code"],
+            "fee": fee,
+            "reference_code": reference_code,
             "cancel_link": link,
             "reschedule_link": link,
         }
-        return Message(
-            key,
-            values,
-            sensitive=service["sensitive"],
-            appointment_id=appointment["id"],
-            detail={"appointment_id": str(appointment["id"])},
-        )
+        return values, service["sensitive"]
+
+    async def entry_message(
+        self, conn: AsyncConnection, key: str, entry: Mapping[str, Any]
+    ) -> Message:
+        """`waitlist_joined` / `waitlist_expired`: the service and the wanted range."""
+        company = await notifications.company_row(conn, entry["company_id"])
+        service = await _one(conn, Service, entry["service_id"])
+        tz = ZoneInfo(company["time_zone"])
+        values = {
+            "company": company["name"],
+            "service": service["name"],
+            "time_zone": tz.key,
+            "waitlist_from": local_time(entry["wanted"].lower, tz),
+            "waitlist_until": local_time(entry["expires_at"], tz),
+        }
+        detail = {"waitlist_entry_id": str(entry["id"])}
+        return Message(key, values, sensitive=service["sensitive"], detail=detail)
+
+    async def notify_entry(
+        self, conn: AsyncConnection, key: str, entry: Mapping[str, Any], now: datetime
+    ) -> uuid.UUID | None:
+        message = await self.entry_message(conn, key, entry)
+        return await notifications.notify_client(conn, entry["client_id"], message, now)
 
     async def notify(
         self, conn: AsyncConnection, key: str, appointment: Mapping[str, Any], now: datetime

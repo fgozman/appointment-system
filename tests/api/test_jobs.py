@@ -134,3 +134,38 @@ async def test_T_P5_14_hold_expiry_job_releases_expired_holds(
         headers=desk.tenant.headers(),
     )
     assert [s["start"] for s in availability.json()["slots"]] == ["2026-03-03T09:30:00+02:00"]
+
+
+async def test_T_P5_13_auto_cancel_with_several_companies(
+    api: httpx.AsyncClient, desk: Desk, worker: Worker, clock: FakeClock, tenant_b: Any
+) -> None:
+    """The worker (`app_jobs`) bypasses RLS: company settings come from the tenant context,
+    not from "the one visible company"."""
+    await desk.set_service(deadline_policy="auto_cancel")
+    booked = await book(api, desk)
+    clock.set(local(TUESDAY, 7, 30))
+
+    counts = await worker.run_once()
+
+    assert counts["deadlines"] == 1
+    assert (await desk.row(booked["id"])).status == "cancelled"
+
+
+async def test_T_P3_04_worker_availability_ignores_other_companies_closures(
+    desk: Desk, tenant_b: Any, database: Any
+) -> None:
+    """As `app_jobs` (no RLS) a company-wide closure of another company must not apply."""
+    from appointments.db.tenancy import apply_tenant_context
+    from appointments.services.availability import find_slots, service_context
+    from tests.fakes.clock import FakeClock as _Clock
+    from tests.integration import factories
+
+    await factories.create_schedule_exception(
+        desk.conn, tenant_b.company_id, "closed", local(TUESDAY, 0), local(TUESDAY, 23)
+    )
+    async with database.jobs() as conn:
+        await apply_tenant_context(conn, desk.tenant.company_id)
+        ctx = await service_context(conn, desk.service_id)
+        found = await find_slots(conn, ctx, limit=100, now=_Clock(local(TUESDAY, 0)).now())
+
+    assert found.slots[0].start == local(TUESDAY, 9)

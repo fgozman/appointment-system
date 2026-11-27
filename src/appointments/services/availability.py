@@ -115,8 +115,10 @@ async def _resources(
 async def _exceptions(
     conn: AsyncConnection, ids: list[uuid.UUID], period: Range[datetime]
 ) -> list[dict[str, Any]]:
-    """Exceptions of these resources or of the whole company overlapping `period`."""
+    """Exceptions of these resources or of the whole company overlapping `period`. The
+    company is named explicitly: the worker's `app_jobs` role bypasses RLS."""
     query = select(ScheduleException.__table__).where(
+        ScheduleException.company_id == company_settings.CURRENT_COMPANY,
         or_(ScheduleException.resource_id.in_(ids), ScheduleException.resource_id.is_(None)),
         ScheduleException.period.overlaps(period),
     )

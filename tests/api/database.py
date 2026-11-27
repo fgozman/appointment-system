@@ -2,7 +2,8 @@
 
 The connection's outer transaction is rolled back after the test, so API calls and test
 setup share one snapshot. Each savepoint switches to the role production would use
-(`app_api` or `app_platform`) so row-level security applies exactly as in production.
+(`app_api`, `app_platform`, or the worker's `app_jobs`) so row-level security applies
+exactly as in production.
 """
 
 import uuid
@@ -45,6 +46,10 @@ class SharedConnectionDatabase:
 
     def platform(self) -> AbstractAsyncContextManager[AsyncConnection]:
         return self._savepoint("app_platform")
+
+    def jobs(self) -> AbstractAsyncContextManager[AsyncConnection]:
+        """The worker's role (BYPASSRLS); jobs set the tenant context per row."""
+        return self._savepoint("app_jobs")
 
     @asynccontextmanager
     async def tenant(

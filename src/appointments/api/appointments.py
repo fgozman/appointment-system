@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from appointments.api.availability import Fee
@@ -16,6 +16,7 @@ from appointments.api.dependencies import TenantContext, tenant
 from appointments.api.holds import Booking
 from appointments.api.idempotency import IdempotencyKey, create_once
 from appointments.api.transactions import in_transaction
+from appointments.domain.policies import unique
 from appointments.errors import AppError
 from appointments.services import booking
 
@@ -52,6 +53,11 @@ class AppointmentCreate(BaseModel):
     )
     preferred_channel: Literal["whatsapp", "sms", "email"] | None = Field(
         default=None, description="Stored on the client"
+    )
+    consents: Annotated[list[Literal["whatsapp", "sms", "email"]], AfterValidator(unique)] = Field(
+        default_factory=list,
+        description="Channels the client consents to be messaged on (BR-12); recorded "
+        "with source `api`",
     )
 
 
@@ -126,10 +132,16 @@ async def create_appointment(
 ) -> JSONResponse:
     """Commit a hold: 409 `hold_expired`, `slot_taken`, `invalid_transition`; 422
     `booking_window`, `client_limit`, `client_restricted`, `missing_fields`."""
-    commit = booking.CommitRequest(payload.hold_id, payload.booking_data, payload.preferred_channel)
+    commit = booking.CommitRequest(
+        payload.hold_id,
+        payload.booking_data,
+        payload.preferred_channel,
+        tuple(payload.consents),
+    )
 
     async def create(conn: AsyncConnection) -> dict[str, Any]:
-        return appointment_body(await booking.commit(conn, commit, ctx.clock.now()))
+        found = await booking.commit(conn, commit, ctx.clock.now(), ctx.services.notices)
+        return appointment_body(found)
 
     return await create_once(ctx, request, idempotency_key, payload, create)
 
@@ -188,7 +200,13 @@ async def cancel_appointment(
     async def cancel(conn: AsyncConnection) -> booking.Booked:
         caller = await resolve_caller(conn, ctx, client_token)
         return await booking.cancel(
-            conn, appointment_id, caller.client_id, version, ctx.clock.now(), ctx.services.waitlist
+            conn,
+            appointment_id,
+            caller.client_id,
+            version,
+            ctx.clock.now(),
+            ctx.services.waitlist,
+            ctx.services.notices,
         )
 
     return appointment_body(await in_transaction(ctx, cancel))
@@ -216,6 +234,7 @@ async def reschedule_appointment(
             payload.hold_id,
             ctx.clock.now(),
             ctx.services.waitlist,
+            ctx.services.notices,
         )
 
     return appointment_body(await in_transaction(ctx, reschedule))

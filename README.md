@@ -53,9 +53,12 @@ docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse
 | `API_KEY_RATE_LIMIT_PER_MINUTE` | `600` | Requests per minute per secret key (per API process) |
 | `PUBLISHABLE_KEY_RATE_LIMIT_PER_MINUTE` | `60` | Requests per minute per publishable key (per API process) |
 | `WEBHOOK_SECRET_ENCRYPTION_KEY` | — | Base64 of 32 random bytes (`openssl rand -base64 32`); encrypts webhook signing secrets. Without it webhook endpoints cannot be created |
+| `PUBLIC_BASE_URL` | `http://localhost:8000` | Public API URL used for links in client messages (`{{cancel_link}}`, `{{reschedule_link}}`) |
+| `WORKER_POLL_SECONDS` | `5` | How long the worker sleeps when no job has due rows |
 
 Signing keys are fetched from `<issuer>/protocol/openid-connect/certs` and cached for 10 minutes.
 Further variables (Twilio, Brevo, models, Langfuse) arrive with later phases; see DEPLOYMENT.md 6.1.
+Until the Twilio and Brevo adapters are configured, every send fails and is logged without details.
 
 ## Operations endpoints
 
@@ -81,6 +84,17 @@ uv run appointments bootstrap-platform-admin --email ops2@example.eu --additiona
 
 Needs `KEYCLOAK_ADMIN_URL`, `KEYCLOAK_ADMIN_CLIENT_SECRET` and the issuers; not the database. The new admin gets
 *update password* and *configure OTP* as required actions by email.
+
+## Worker
+
+```bash
+uv run appointments worker          # polls due reminders and queued notifications until SIGTERM
+uv run appointments worker --once   # one pass over every job, then exit
+```
+
+`DATABASE_URL` must connect as `app_jobs` (BYPASSRLS); jobs claim rows with
+`FOR UPDATE SKIP LOCKED`, so several workers can run at once. Notifications are queued in the
+transaction that causes them (an outbox) and sent by the worker with the fallback of SPEC 9.
 
 ## Database
 

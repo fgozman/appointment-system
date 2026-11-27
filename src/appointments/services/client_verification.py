@@ -17,12 +17,13 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from appointments.db.models import ClientToken, ClientVerification
+from appointments.domain import templates
 from appointments.domain.clients import ClientContact
 from appointments.errors import CommittedRejection
 from appointments.ports.email import EmailPort
 from appointments.ports.messaging import DeliveryError, MessagingPort
 from appointments.ports.random import RandomSource
-from appointments.services import clients
+from appointments.services import clients, notifications
 
 CODE_TTL = timedelta(minutes=10)
 TOKEN_TTL = timedelta(minutes=60)
@@ -38,7 +39,7 @@ log = logging.getLogger(__name__)
 class Delivery:
     channel: CodeChannel
     to: str
-    code: str
+    message: templates.Rendered  # the `verification_code` template, rendered
 
 
 @dataclass(frozen=True)
@@ -95,21 +96,44 @@ async def request_code(
     to = contact.email if channel == "email" else contact.phone_e164
     if to is None:
         raise ValueError(f"channel {channel} needs its contact")  # the schema prevents this
-    return CodeRequested(verification_id, expires_at, Delivery(channel, to, code))
+    message = await _render(conn, company_id, client, channel, code)
+    return CodeRequested(verification_id, expires_at, Delivery(channel, to, message))
+
+
+async def _render(
+    conn: AsyncConnection,
+    company_id: uuid.UUID,
+    client: dict[str, Any],
+    channel: CodeChannel,
+    code: str,
+) -> templates.Rendered:
+    """Sent at once, not through the outbox, so the code is never stored in clear."""
+    company = await notifications.company_row(conn, company_id)
+    language = client["language"] or company["default_language"]
+    template = await notifications.find_template(
+        conn, company, "verification_code", channel, language
+    )
+    values = {
+        "company": company["name"],
+        "code": code,
+        "code_minutes": str(int(CODE_TTL.total_seconds() // 60)),
+    }
+    return templates.render(
+        template, values, key="verification_code", channel=channel, language=language
+    )
 
 
 async def deliver(delivery: Delivery, messaging: MessagingPort, email: EmailPort) -> None:
     """A failed send is logged without details; the caller's answer does not change."""
-    minutes = str(int(CODE_TTL.total_seconds() // 60))
-    text = f"Your verification code is {delivery.code}. It is valid for {minutes} minutes."
+    message = delivery.message
     try:
         if delivery.channel == "sms":
-            await messaging.send_sms(delivery.to, text)
+            await messaging.send_sms(delivery.to, message.body)
         elif delivery.channel == "whatsapp":
-            variables = {"code": delivery.code, "minutes": minutes}
-            await messaging.send_whatsapp(delivery.to, "verification_code", variables)
+            name = message.whatsapp_template_name or "verification_code"
+            await messaging.send_whatsapp(delivery.to, name, message.variables)
         else:
-            await email.send(delivery.to, "Your verification code", text)
+            await email.send(delivery.to, message.subject or "", message.body)
     except DeliveryError:
         log.warning("verification code delivery failed", extra={"channel": delivery.channel})
 

@@ -1,4 +1,5 @@
-"""Admin CLI: `appointments bootstrap-platform-admin --email ops@example.eu [--additional]`."""
+"""Admin CLI: `appointments bootstrap-platform-admin --email ops@example.eu [--additional]`
+and the job worker `appointments worker [--once]`."""
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
@@ -10,10 +11,11 @@ import typer
 
 from appointments.adapters.keycloak_admin import KeycloakAdmin
 from appointments.adapters.system_clock import SystemClock
-from appointments.config import IdentityProviderSettings, realm_of
+from appointments.config import IdentityProviderSettings, Settings, realm_of
 from appointments.domain.clients import EMAIL_PATTERN
 from appointments.ports.identity_provider import IdentityProviderError, IdentityProviderPort
 from appointments.services.platform_admins import bootstrap_platform_admin
+from appointments.worker import process
 
 OpenIdentityProvider = Callable[[], AbstractAsyncContextManager[IdentityProviderPort]]
 
@@ -70,6 +72,15 @@ def create_cli(open_identity_provider: OpenIdentityProvider = open_keycloak_admi
         except IdentityProviderError as exc:
             typer.echo(f"The identity provider refused the request: {exc}", err=True)
             raise typer.Exit(1) from None
+
+    @app.command("worker")
+    def worker(
+        once: Annotated[
+            bool, typer.Option("--once", help="Run every job until idle, then exit")
+        ] = False,
+    ) -> None:
+        """Run the job worker (reminders, notifications); DATABASE_URL connects as app_jobs."""
+        asyncio.run(process.run(Settings(), once))
 
     return app
 

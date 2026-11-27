@@ -277,3 +277,19 @@ async def test_T_P2_15_invalid_assignments_are_422(
 ) -> None:
     response = await api.put(f"/v1/model-registry/{node}", headers=tenant_a.headers(), json=body)
     assert response.status_code == 422
+
+
+async def test_T_P5_01_key_specific_placeholders_in_template_upsert(
+    api: httpx.AsyncClient, tenant_a: ApiTenant
+) -> None:
+    code = {**TEMPLATE, "key": "verification_code", "body": "Cod {{code}} ({{code_minutes}})"}
+    accepted = await api.put("/v1/message-templates", headers=tenant_a.headers(), json=code)
+    assert accepted.status_code == 200, accepted.text
+    misplaced = {**TEMPLATE, "body": "Cod {{code}}"}  # `code` belongs to verification_code
+    rejected = await api.put("/v1/message-templates", headers=tenant_a.headers(), json=misplaced)
+    assert rejected.status_code == 422
+    for key in ("past_cutoff", "reschedule_requested"):
+        reply = await api.put(
+            "/v1/message-templates", headers=tenant_a.headers(), json={**TEMPLATE, "key": key}
+        )
+        assert reply.status_code == 200, reply.text

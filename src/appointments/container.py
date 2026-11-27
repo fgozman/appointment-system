@@ -15,12 +15,14 @@ from appointments.auth.tokens import AccessTokenValidator, RealmConfig
 from appointments.config import Settings, realm_of
 from appointments.crypto import SecretBox
 from appointments.db.database import Database, EngineDatabase
+from appointments.ports.chat_model import ChatModelFactory, UnconfiguredChatModels
 from appointments.ports.clock import Clock
 from appointments.ports.email import EmailPort
 from appointments.ports.identity_provider import IdentityProviderPort
 from appointments.ports.messaging import MessagingPort
 from appointments.ports.random import RandomSource
 from appointments.ports.waitlist import CapacityFreedHook, NoWaitlist
+from appointments.services.notices import Notices
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,7 @@ class AppOverrides:
     messaging: MessagingPort | None = None
     email: EmailPort | None = None
     waitlist: CapacityFreedHook | None = None
+    chat_models: ChatModelFactory | None = None
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,8 @@ class Services:
     messaging: MessagingPort
     email: EmailPort
     waitlist: CapacityFreedHook
+    notices: Notices
+    chat_models: ChatModelFactory
     secret_box: SecretBox | None = None  # None: webhook endpoints cannot be created
 
 
@@ -101,6 +106,8 @@ def build_services(
         messaging=overrides.messaging or UnconfiguredMessaging(),
         email=overrides.email or UnconfiguredEmail(),
         waitlist=overrides.waitlist or NoWaitlist(),
+        notices=Notices(settings.public_base_url),
+        chat_models=overrides.chat_models or UnconfiguredChatModels(),
         secret_box=(
             SecretBox.from_base64(settings.webhook_secret_encryption_key)
             if settings.webhook_secret_encryption_key

@@ -15,6 +15,9 @@ from appointments.config import Settings
 from appointments.container import AppOverrides
 from appointments.domain.api_keys import ApiKeyKind, generate_api_key
 from appointments.main import create_app
+from appointments.services.notices import Notices
+from appointments.worker.jobs import WorkerDeps
+from appointments.worker.runner import Worker
 from tests.api.asgi import running
 from tests.api.contract import OpenApiContract
 from tests.api.database import SharedConnectionDatabase
@@ -26,6 +29,7 @@ from tests.auth.tokens import (
     TokenFactory,
     organization,
 )
+from tests.fakes.chat_model import FakeChatModelFactory
 from tests.fakes.clock import FakeClock
 from tests.fakes.email import FakeEmail
 from tests.fakes.identity_provider import FakeIdentityProvider
@@ -105,6 +109,7 @@ def auth_settings() -> Settings:
         oidc_platform_issuer=PLATFORM_ISSUER,
         oidc_customers_issuer=CUSTOMERS_ISSUER,
         webhook_secret_encryption_key=WEBHOOK_KEY,
+        public_base_url=PUBLIC_BASE_URL,
     )
 
 
@@ -129,6 +134,11 @@ def waitlist() -> RecordingWaitlist:
 
 
 @pytest.fixture
+def chat_models() -> FakeChatModelFactory:
+    return FakeChatModelFactory()
+
+
+@pytest.fixture
 async def api(
     auth_settings: Settings,
     clock: FakeClock,
@@ -138,6 +148,7 @@ async def api(
     messaging: FakeMessaging,
     email: FakeEmail,
     waitlist: RecordingWaitlist,
+    chat_models: FakeChatModelFactory,
 ) -> AsyncIterator[httpx.AsyncClient]:
     overrides = AppOverrides(
         clock=clock,
@@ -147,6 +158,7 @@ async def api(
         messaging=messaging,
         email=email,
         waitlist=waitlist,
+        chat_models=chat_models,
     )
     app = create_app(auth_settings, overrides=overrides)
     contract = OpenApiContract(app.openapi())
@@ -154,6 +166,22 @@ async def api(
         client.event_hooks["response"].append(contract.hook())  # every response, T-P2-17
         client.contract = contract  # type: ignore[attr-defined]
         yield client
+
+
+PUBLIC_BASE_URL = "https://api.example.eu"
+
+
+@pytest.fixture
+def worker(
+    database: SharedConnectionDatabase,
+    clock: FakeClock,
+    messaging: FakeMessaging,
+    email: FakeEmail,
+    waitlist: RecordingWaitlist,
+) -> Worker:
+    """The worker on the test's connection, as `app_jobs`, with the API's fakes."""
+    deps = WorkerDeps(clock, messaging, email, Notices(PUBLIC_BASE_URL), waitlist)
+    return Worker(database, deps)
 
 
 @dataclass

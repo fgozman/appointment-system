@@ -752,6 +752,11 @@ class Notification(Base):
         tenant_ref("client_id", "clients", ondelete="CASCADE"),
         tenant_ref("appointment_id", "appointments"),
         tenant_ref("waitlist_offer_id", "waitlist_offers"),
+        Index(
+            "notifications_due",
+            "send_after",
+            postgresql_where=text("status = 'queued'::notification_status"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = _id()
@@ -760,6 +765,11 @@ class Notification(Base):
     appointment_id: Mapped[uuid.UUID | None]
     waitlist_offer_id: Mapped[uuid.UUID | None]
     template_key: Mapped[str]
+    # Outbox (migration 0008): placeholder values, remaining `[{channel, to}]`, due time.
+    variables: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'"))
+    fallback: Mapped[list[Any]] = mapped_column(server_default=text("'[]'"))
+    sensitive: Mapped[bool] = _flag(False)
+    send_after: Mapped[datetime] = mapped_column(server_default=NOW)
     channel: Mapped[str] = _enum_col(Channel)
     language: Mapped[str | None]
     recipient: Mapped[str]

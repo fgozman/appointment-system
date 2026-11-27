@@ -1,6 +1,5 @@
 """Message templates per key, channel and language (SPEC 9, 10.2 Admin)."""
 
-import re
 from datetime import datetime
 from typing import Annotated, Any, Literal, Self
 from uuid import UUID
@@ -12,43 +11,14 @@ from sqlalchemy.dialects.postgresql import insert
 from appointments.api.crud import Admin, paged
 from appointments.api.pagination import Cursor, Limit, Page, decode_cursor
 from appointments.db.models import MessageTemplate as TemplateRow
+from appointments.domain import templates
 from appointments.domain.policies import Language
+from appointments.domain.templates import TemplateKey
 from appointments.services import crud
 
 router = APIRouter(prefix="/v1", tags=["admin"])
 
-TemplateKey = Literal[
-    "booking_confirmed",
-    "reminder",
-    "confirmation_received",
-    "cancelled_by_client",
-    "auto_cancelled",
-    "rescheduled",
-    "changed_by_company",
-    "waitlist_joined",
-    "waitlist_offer",
-    "waitlist_expired",
-    "verification_code",
-    "staff_alert",
-    "daily_agenda",
-]
 Channel = Literal["whatsapp", "sms", "email", "chat", "api"]
-PLACEHOLDERS = frozenset(
-    {
-        "company",
-        "service",
-        "resource",
-        "start_local",
-        "time_zone",
-        "location",
-        "fee",
-        "reference_code",
-        "cancel_link",
-        "reschedule_link",
-        "offer_deadline",
-    }
-)
-_PLACEHOLDER = re.compile(r"\{\{\s*([^}\s]+)\s*\}\}")
 
 
 class TemplateFields(BaseModel):
@@ -68,8 +38,8 @@ class TemplateFields(BaseModel):
             raise ValueError("email templates need a subject")
         if self.whatsapp_template_name is not None and self.channel != "whatsapp":
             raise ValueError("whatsapp_template_name applies to WhatsApp templates only")
-        used = set(_PLACEHOLDER.findall(self.body + (self.subject or "")))
-        unknown = sorted(used - PLACEHOLDERS)
+        used = templates.used_placeholders(templates.Template(self.subject, self.body))
+        unknown = sorted(used - templates.placeholders_for(self.key))
         if unknown:
             raise ValueError(f"unknown placeholders: {', '.join(unknown)}")
         return self

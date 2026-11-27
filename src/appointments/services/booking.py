@@ -16,11 +16,13 @@ from appointments.db.repositories.appointments import insert_appointment
 from appointments.domain import booking as rules
 from appointments.domain.appointment_states import InvalidTransitionError, transition
 from appointments.domain.clients import ClientContact
+from appointments.domain.notifications import Route
 from appointments.errors import AppError, CommittedRejection, not_found
 from appointments.ports.random import RandomSource
 from appointments.ports.waitlist import CapacityFreedHook
-from appointments.services import clients
+from appointments.services import clients, notifications, reminders
 from appointments.services.availability import Context, find_slots, service_context
+from appointments.services.notices import Notices
 
 ALL_SLOTS = 100_000  # alternatives are ranked over the whole booking window
 
@@ -40,6 +42,7 @@ class CommitRequest:
     hold_id: uuid.UUID
     booking_data: dict[str, Any]
     preferred_channel: str | None
+    consents: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -135,8 +138,12 @@ def _check_window(ctx: Context, start: datetime, now: datetime) -> None:
         raise AppError(422, "booking_window", "the slot is outside the booking window")
 
 
-async def commit(conn: AsyncConnection, request: CommitRequest, now: datetime) -> Booked:
-    """BR-04: the client's hold becomes `booked` with the fee snapshot (BR-14)."""
+async def commit(
+    conn: AsyncConnection, request: CommitRequest, now: datetime, notices: Notices
+) -> Booked:
+    """BR-04: the client's hold becomes `booked` with the fee snapshot (BR-14). Consents
+    given with the booking are recorded; reminders are scheduled (BR-09) and the
+    confirmation is queued (SPEC 9), all in the same transaction."""
     hold = await _live_hold(conn, request.hold_id, now)
     status = _transition(hold["status"], "booked")
     ctx = await service_context(conn, hold["service_id"])
@@ -149,7 +156,23 @@ async def commit(conn: AsyncConnection, request: CommitRequest, now: datetime) -
             .where(Client.id == hold["client_id"])
             .values(preferred_channel=request.preferred_channel, updated_at=now)
         )
+    await notifications.record_consents(
+        conn, row["company_id"], row["client_id"], request.consents, "api", now
+    )
+    await _after_booking(conn, row, ctx, "booking_confirmed", now, notices)
     return Booked(row, ctx)
+
+
+async def _after_booking(
+    conn: AsyncConnection,
+    row: dict[str, Any],
+    ctx: Context,
+    key: str,
+    now: datetime,
+    notices: Notices,
+) -> None:
+    await reminders.schedule(conn, row, ctx.policy.reminder_offsets_minutes, now)
+    await notices.notify(conn, key, row, now)
 
 
 async def _live_hold(conn: AsyncConnection, hold_id: uuid.UUID, now: datetime) -> dict[str, Any]:
@@ -286,10 +309,12 @@ async def confirm(
     expected_version: int | None,
     now: datetime,
 ) -> Booked:
-    """Flow B 4: `booked` → `confirmed`."""
+    """Flow B 4: `booked` → `confirmed`; remaining reminders are skipped."""
     row = await _owned(conn, appointment_id, client_id, expected_version)
     changes = {"status": _transition(row["status"], "confirmed"), "confirmed_at": now}
-    return await _changed(conn, row, changes, now)
+    confirmed = await _changed(conn, row, changes, now)
+    await reminders.skip_pending(conn, appointment_id)
+    return confirmed
 
 
 async def _owned(
@@ -321,9 +346,13 @@ async def cancel(
     expected_version: int | None,
     now: datetime,
     waitlist: CapacityFreedHook,
+    notices: Notices,
+    reply_route: Route | None = None,
 ) -> Booked:
     """Flow C cancel. A client (not staff) past the cutoff gets 422 `past_cutoff` and staff
-    an inbox item (BR-11). Pending reminders are cancelled; the waitlist hook runs."""
+    an inbox item (BR-11). Pending reminders are cancelled; the waitlist hook runs; a
+    client's cancel is confirmed to them (`cancelled_by_client`), on `reply_route` when the
+    cancel came as a reply to a message."""
     row = await _owned(conn, appointment_id, client_id, expected_version)
     status = _transition(row["status"], "cancelled")
     ctx = await service_context(conn, row["service_id"], require_active=False)
@@ -333,6 +362,10 @@ async def cancel(
     changes = {"status": status, "cancelled_at": now, "cancel_reason": reason}
     updated = await _update(conn, row, changes, now)
     await _released(conn, updated, waitlist)
+    if reply_route is not None:
+        await notices.reply(conn, "cancelled_by_client", updated, reply_route, now)
+    elif client_id is not None:
+        await notices.notify(conn, "cancelled_by_client", updated, now)
     return Booked(updated, ctx)
 
 
@@ -377,6 +410,7 @@ async def reschedule(
     hold_id: uuid.UUID,
     now: datetime,
     waitlist: CapacityFreedHook,
+    notices: Notices,
 ) -> Booked:
     """Flow C reschedule in one transaction: the hold (same client and service) becomes
     `booked` with `rescheduled_from_id` and the booking data; the old appointment is
@@ -400,6 +434,7 @@ async def reschedule(
     changes = _booking(ctx, booked_status, old["booking_data"], now)
     new = await _update(conn, hold, changes | {"rescheduled_from_id": old["id"]}, now)
     await _released(conn, cancelled, waitlist)
+    await _after_booking(conn, new, ctx, "rescheduled", now, notices)
     return Booked(new, ctx)
 
 

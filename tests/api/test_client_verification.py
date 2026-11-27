@@ -212,3 +212,30 @@ async def test_T_P4_10_codes_and_tokens_are_never_logged(
     assert code not in caplog.text
     assert token not in caplog.text
     assert PHONE not in caplog.text
+
+
+async def test_T_P5_01_code_rendered_from_the_company_template(
+    api: httpx.AsyncClient,
+    desk: Desk,
+    client_id: str,
+    messaging: FakeMessaging,
+    email: FakeEmail,
+) -> None:
+    template = {
+        "key": "verification_code",
+        "channel": "sms",
+        "language": "ro",
+        "body": "{{company}}: codul tau este {{code}}, valabil {{code_minutes}} minute.",
+    }
+    saved = await api.put("/v1/message-templates", json=template, headers=desk.tenant.headers())
+    assert saved.status_code == 200, saved.text
+
+    assert (await request_code(api, desk)).status_code == 201
+    [sms] = messaging.sent
+    assert re.fullmatch(r".+: codul tau este \d{6}, valabil 10 minute\.", sms.text), sms.text
+    assert (await request_code(api, desk, "email", email=EMAIL)).status_code == 201
+    [mail] = email.sent  # no email template: the built-in default
+    assert "verification code" in mail.subject
+    assert sent_code(mail.body)
+    rows = await desk.conn.execute(text("SELECT count(*) FROM notifications"))
+    assert rows.scalar() == 0  # codes are not kept in the notification log

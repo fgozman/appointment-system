@@ -251,6 +251,10 @@ CUTOFF = local(TUESDAY, 9, 30) - timedelta(minutes=120)  # default cancellation 
 
 
 async def add_reminders(desk: Desk, appointment_id: object) -> None:
+    """Replaces the reminders booking scheduled (Phase 5) with a known set."""
+    await desk.conn.execute(
+        text("DELETE FROM reminders WHERE appointment_id = :a"), {"a": appointment_id}
+    )
     for offset, status in ((1440, "sent"), (120, "pending"), (60, "pending")):
         await desk.conn.execute(
             text(

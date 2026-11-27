@@ -84,6 +84,11 @@ class NoShowPolicy(_Strict):
     window_months: PositiveInt
     actions: list[NoShowAction]
     prepaid_exempt: bool
+    restricted_client_instructions: str | None = Field(
+        default=None,
+        max_length=1000,
+        description="Told to a blocked client at session start and booking (BR-15)",
+    )
 
 
 class WaitlistPolicy(_Strict):

@@ -2,8 +2,10 @@
 
 import re
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
@@ -67,8 +69,15 @@ class Reschedule(BaseModel):
     hold_id: UUID = Field(description="A hold of the same client and service")
 
 
+class Paid(BaseModel):
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    currency: str = Field(pattern="^[A-Z]{3}$", description="ISO 4217")
+
+
 class Appointment(BaseModel):
-    """Times in the company time zone; `fee` is the snapshot taken at booking (BR-14)."""
+    """Times in the company time zone; `fee` is the snapshot taken at booking (BR-14);
+    `paid` and `payment_reference` are what staff recorded. An excused no-show
+    (`outcome_excused_at`) no longer counts towards restrictions (BR-15)."""
 
     id: UUID
     reference_code: str
@@ -83,23 +92,32 @@ class Appointment(BaseModel):
     booking_data: dict[str, Any]
     fee: Fee | None
     payment_status: Literal["unpaid", "partly_paid", "paid", "refunded"]
+    paid: Paid | None
+    payment_reference: str | None
     booked_at: datetime | None
     confirmed_at: datetime | None
     cancelled_at: datetime | None
     cancel_reason: Literal["client_request", "staff_request", "auto_deadline", "rescheduled"] | None
     rescheduled_from_id: UUID | None
+    outcome_marked_at: datetime | None
+    outcome_excused_at: datetime | None
     version: int
 
 
 def appointment_body(found: booking.Booked) -> dict[str, Any]:
-    row, tz = found.appointment, found.context.time_zone
+    return appointment_out(found.appointment, found.context.time_zone)
 
+
+def appointment_out(row: dict[str, Any], tz: ZoneInfo) -> dict[str, Any]:
     def local(moment: datetime | None) -> datetime | None:
         return moment and moment.astimezone(tz)
 
     fee = None
     if row["fee_amount"] is not None:
         fee = Fee(amount=row["fee_amount"], currency=row["fee_currency"], kind=row["fee_kind"])
+    paid = None
+    if row["paid_amount"] is not None:
+        paid = Paid(amount=row["paid_amount"], currency=row["paid_currency"])
     return Appointment(
         id=row["id"],
         reference_code=row["reference_code"],
@@ -114,11 +132,15 @@ def appointment_body(found: booking.Booked) -> dict[str, Any]:
         booking_data=row["booking_data"],
         fee=fee,
         payment_status=row["payment_status"],
+        paid=paid,
+        payment_reference=row["payment_reference"],
         booked_at=local(row["booked_at"]),
         confirmed_at=local(row["confirmed_at"]),
         cancelled_at=local(row["cancelled_at"]),
         cancel_reason=row["cancel_reason"],
         rescheduled_from_id=row["rescheduled_from_id"],
+        outcome_marked_at=local(row["outcome_marked_at"]),
+        outcome_excused_at=local(row["outcome_excused_at"]),
         version=row["version"],
     ).model_dump(mode="json")
 

@@ -36,21 +36,10 @@ def missing_fields(required: Sequence[Mapping[str, Any]], data: Mapping[str, Any
 
 @dataclass(frozen=True)
 class Restriction:
-    """BR-15 action in force for a client (`clients.restriction`; computed in Phase 6)."""
+    """BR-15 action in force for a client (computed by `domain/no_shows.py`)."""
 
     action: str  # "block" or "limit_active"
     limit: int | None = None
-
-
-def active_restriction(
-    restriction: Mapping[str, Any] | None, restricted_until: datetime | None, now: datetime
-) -> Restriction | None:
-    """In force while `restricted_until` is unset or still ahead; `warn` restricts nothing."""
-    if not restriction or restriction.get("action") not in ("block", "limit_active"):
-        return None
-    if restricted_until is not None and restricted_until <= now:
-        return None
-    return Restriction(restriction["action"], restriction.get("limit"))
 
 
 def client_limit(policy_limit: int, restriction: Restriction | None) -> int:

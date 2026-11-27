@@ -11,7 +11,6 @@ import httpx
 from sqlalchemy import text
 
 from tests.api.booking import PHONE, TUESDAY, Desk, commit, desk, held, hold, local
-from tests.api.conftest import NOW
 from tests.fakes.clock import FakeClock
 from tests.integration import factories
 
@@ -201,21 +200,22 @@ async def test_T_P4_07_service_override_of_the_limit_applies(
     assert response.json()["code"] == "client_limit"
 
 
-async def restrict(desk: Desk, restriction: dict[str, object], until: object = None) -> None:
-    await desk.conn.execute(
-        text(
-            "UPDATE clients SET restriction = CAST(:r AS jsonb), restricted_until = :u "
-            "WHERE phone_e164 = :p"
-        ),
-        {"r": json.dumps(restriction), "u": until, "p": PHONE},
+async def restrict(desk: Desk, no_shows: int, months_ago: int = 1) -> None:
+    """Give the client `no_shows` no-shows (Phase 6 computes the restriction from them;
+    default policy: 2 → one active booking, 4 → blocked)."""
+    client_id = await desk.conn.scalar(
+        text("SELECT id FROM clients WHERE phone_e164 = :p"), {"p": PHONE}
     )
+    for n in range(no_shows):
+        start = local(MONDAY, 9) - timedelta(days=31 * months_ago + n)
+        await desk.booked(start, client_id, status="no_show")
 
 
 async def test_T_P4_08_blocked_client_cannot_hold_or_commit(
     api: httpx.AsyncClient, desk: Desk
 ) -> None:
     hold_id = await held(api, desk, local(TUESDAY, 9, 30))  # creates the client
-    await restrict(desk, {"action": "block"})
+    await restrict(desk, 4)
 
     response = await commit(api, desk, hold_id)
     assert response.status_code == 422, response.text
@@ -230,7 +230,7 @@ async def test_T_P4_08_lapsed_restriction_no_longer_blocks(
     api: httpx.AsyncClient, desk: Desk
 ) -> None:
     await factories.create_client(desk.conn, desk.tenant.company_id, phone_e164=PHONE)
-    await restrict(desk, {"action": "block"}, until=NOW)
+    await restrict(desk, 4, months_ago=13)  # outside the 12-month window
 
     hold_id = await held(api, desk, local(TUESDAY, 9, 30))
     assert (await commit(api, desk, hold_id)).status_code == 201
@@ -241,7 +241,7 @@ async def test_T_P4_08_limit_active_restriction_lowers_the_client_limit(
 ) -> None:
     client_id = await factories.create_client(desk.conn, desk.tenant.company_id, phone_e164=PHONE)
     await desk.booked(local(TUESDAY, 10), client_id)
-    await restrict(desk, {"action": "limit_active", "limit": 1})
+    await restrict(desk, 2)
     hold_id = await held(api, desk, local(TUESDAY, 9, 30))
 
     response = await commit(api, desk, hold_id)

@@ -89,10 +89,12 @@ async def test_T_P2_07_patch_changes_only_given_fields(
     expected = {
         **patch,
         "quiet_hours_start": "22:30:00",
-        # responses always carry `limit`, null where it does not apply
+        # responses always carry `limit` and the optional instructions (Phase 6), null
+        # where they do not apply
         "no_show_policy": {
             **VALID_NO_SHOW,
             "actions": [{"limit": None, **a} for a in NO_SHOW_ACTIONS],
+            "restricted_client_instructions": None,
         },
     }
     for field, value in expected.items():

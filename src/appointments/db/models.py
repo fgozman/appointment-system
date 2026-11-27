@@ -593,6 +593,7 @@ class Appointment(Base):
             postgresql_where=text("status = 'held'::appointment_status"),
         ),
         Index("appointments_client", "company_id", "client_id"),
+        Index("appointments_start", "company_id", func.lower(text("period"))),  # 0010
     )
 
     id: Mapped[uuid.UUID] = _id()
@@ -614,6 +615,8 @@ class Appointment(Base):
     fee_kind: Mapped[str | None] = _enum_col(FeeKind)
     payment_status: Mapped[str] = _enum_col(PaymentStatus, "unpaid")
     paid_amount: Mapped[Decimal | None]
+    paid_currency: Mapped[str | None] = mapped_column(CHAR(3))  # migration 0010
+    payment_reference: Mapped[str | None]
     booked_at: Mapped[datetime | None]
     confirmed_at: Mapped[datetime | None]
     cancelled_at: Mapped[datetime | None]
@@ -621,6 +624,7 @@ class Appointment(Base):
     outcome_marked_at: Mapped[datetime | None]
     outcome_marked_by_type: Mapped[str | None] = _enum_col(StaffActorType)
     outcome_marked_by_id: Mapped[str | None]
+    outcome_excused_at: Mapped[datetime | None]  # a reclassified no-show (0010)
     rescheduled_from_id: Mapped[uuid.UUID | None]
     created_via: Mapped[str] = _enum_col(Channel)
     session_id: Mapped[uuid.UUID | None]

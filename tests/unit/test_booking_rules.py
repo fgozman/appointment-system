@@ -41,16 +41,6 @@ def test_T_P4_02_nearest_ranks_by_distance_then_start_then_name() -> None:
     ]
 
 
-def test_T_P4_08_restriction_is_active_until_restricted_until() -> None:
-    block = {"action": "block"}
-    assert booking.active_restriction(block, None, NOW) == booking.Restriction("block", None)
-    later = NOW + timedelta(seconds=1)
-    assert booking.active_restriction(block, later, NOW) == booking.Restriction("block", None)
-    assert booking.active_restriction(block, NOW, NOW) is None
-    assert booking.active_restriction(None, None, NOW) is None
-    assert booking.active_restriction({"action": "warn"}, None, NOW) is None
-
-
 def test_T_P4_07_limit_active_restriction_caps_the_policy_limit() -> None:
     limited = booking.Restriction("limit_active", 1)
     assert booking.client_limit(2, None) == 2

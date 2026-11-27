@@ -8,12 +8,14 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from appointments.db.models import Appointment, Client, InboxItem
+from appointments.db.tenancy import Actor
 from appointments.domain.notifications import Route
 from appointments.domain.templates import local_time
+from appointments.errors import AppError, not_found
 from appointments.services import notifications, webhooks
 from appointments.services.notifications import Message
 
@@ -101,3 +103,51 @@ async def _values(
         values["start_local"] = local_time(appointment.period.lower, tz)
         values["time_zone"] = tz.key
     return values
+
+
+# --- Staff inbox (SPEC 10.2 Staff) -----------------------------------------------------------
+
+
+async def list_items(
+    conn: AsyncConnection,
+    *,
+    status: str | None,
+    kind: str | None,
+    limit: int,
+    after: tuple[Any, ...] | None,
+) -> list[dict[str, Any]]:
+    """Newest first."""
+    item = InboxItem
+    query = select(item).order_by(item.created_at.desc(), item.id.desc()).limit(limit)
+    if status is not None:
+        query = query.where(item.status == status)
+    if kind is not None:
+        query = query.where(item.kind == kind)
+    if after is not None:
+        query = query.where(tuple_(item.created_at, item.id) < tuple_(*after))
+    return [dict(r) for r in (await conn.execute(query)).mappings()]
+
+
+async def close_item(
+    conn: AsyncConnection, item_id: uuid.UUID, note: str | None, actor: Actor, now: datetime
+) -> dict[str, Any]:
+    """`open` → `closed` once; closing again → 409 `invalid_transition`."""
+    found = await conn.execute(select(InboxItem).where(InboxItem.id == item_id).with_for_update())
+    row = found.mappings().one_or_none()
+    if row is None:
+        raise not_found()
+    if row["status"] != "open":
+        raise AppError(409, "invalid_transition", "the inbox item is already closed")
+    result = await conn.execute(
+        update(InboxItem)
+        .where(InboxItem.id == item_id)
+        .values(
+            status="closed",
+            closed_at=now,
+            closed_by_type=actor.type,
+            closed_by_id=actor.id,
+            close_note=note,
+        )
+        .returning(InboxItem)
+    )
+    return dict(result.mappings().one())

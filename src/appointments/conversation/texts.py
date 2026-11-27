@@ -41,6 +41,8 @@ EN: dict[str, str] = {
     "label_keep": "Keep it",
     "label_reschedule": "Reschedule",
     "label_another": "Book another",
+    "offer_gone": "Sorry, this offer is no longer available. You stay on the waitlist.",
+    "offer_declined": "All right, you stay on the waitlist.",
     "handed_off": "Sorry, I could not help with this. A member of staff will contact you.",
     "faq_answer": "{answer}",
     "faq_unknown": "Sorry, I don't have an answer to that. The staff can help you.",
@@ -95,6 +97,8 @@ RO: dict[str, str] = {
     "label_keep": "O păstrez",
     "label_reschedule": "Reprogramez",
     "label_another": "Fac alta",
+    "offer_gone": "Ne pare rău, oferta nu mai este disponibilă. Rămâneți pe lista de așteptare.",
+    "offer_declined": "Bine, rămâneți pe lista de așteptare.",
     "handed_off": "Ne pare rău, nu v-am putut ajuta. Un coleg vă va contacta.",
     "faq_answer": "{answer}",
     "faq_unknown": "Ne pare rău, nu avem un răspuns la această întrebare. Personalul vă "

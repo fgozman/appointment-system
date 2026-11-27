@@ -120,6 +120,9 @@ transaction that causes them (an outbox) and sent by the worker with the fallbac
 `X-Twilio-Signature` over `PUBLIC_BASE_URL` + path) and `POST /v1/inbound/brevo/events`
 (`Authorization: Bearer $BREVO_WEBHOOK_TOKEN`) answer 204, or 403 when the proof is wrong
 or the secret unset. Point Twilio's messaging webhook and Brevo's transactional webhook there.
+Inbound WhatsApp/SMS messages answer reminders and waitlist offers, or start/continue a
+conversation in the company where the phone is a known client (latest activity); replies go
+back on the same channel with quick replies numbered.
 
 ## Database
 
@@ -132,7 +135,8 @@ Migration `0005` adds `SECURITY DEFINER` auth lookups (executable only by `app_a
 `0007` adds `client_tokens` (hashed client tokens issued after a one-time code, SPEC BR-07).
 `0011` lets waitlist offers name their slot and go out without a hold (`waitlist_first` off).
 `0012` orders conversation transcripts (`messages.seq`); `0013` adds the LangGraph checkpoint
-tables in schema `langgraph` (granted to `app_api` and `app_jobs`).
+tables in schema `langgraph` (granted to `app_api` and `app_jobs`); `0014` adds the inbound
+conversation lookups (open session, open waitlist offers, client's company by phone).
 
 ## Conversation
 

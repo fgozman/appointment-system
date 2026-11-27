@@ -54,3 +54,29 @@ async def test_T_P5_08_fake_model_validates_against_the_schema() -> None:
     model.script({"reply_choice": "confirm", "confidence": 2})
     with pytest.raises(ValidationError):
         await model.structured(ReplyClassification, "s", "u")
+
+
+@pytest.mark.parametrize(
+    ("text", "payload", "expected"),
+    [
+        ("1", None, ("accept", None)),
+        ("Da!", None, ("accept", None)),
+        ("yes", None, ("accept", None)),
+        ("accept", None, ("accept", None)),
+        ("2", None, ("decline", None)),
+        ("nu", None, ("decline", None)),
+        ("No.", None, ("decline", None)),
+        ("refuz", None, ("decline", None)),
+        ("", "accept:3f0c", ("accept", "3f0c")),
+        ("x", "decline:3f0c", ("decline", "3f0c")),
+        ("what time is it?", None, None),
+        ("3", None, None),
+        ("", "confirm:APT-222222", None),
+    ],
+)
+def test_T_P8_12_offer_replies(
+    text: str, payload: str | None, expected: tuple[str, str | None] | None
+) -> None:
+    from appointments.domain.replies import parse_offer_reply
+
+    assert parse_offer_reply(text, payload) == expected

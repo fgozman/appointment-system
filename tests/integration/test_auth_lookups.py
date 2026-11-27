@@ -189,3 +189,21 @@ async def test_T_P2_05_idempotency_key_unique_per_company(db_connection: AsyncCo
         async with db_connection.begin_nested():
             await db_connection.execute(insert, params)
     assert factories.sqlstate(error.value) == "23505"
+
+
+@pytest.mark.parametrize(
+    "function",
+    [
+        "inbound_open_session(text, channel)",
+        "inbound_open_offers(text)",
+        "inbound_client_company(text)",
+    ],
+)
+async def test_T_P8_12_inbound_lookups_only_for_app_api(
+    db_connection: AsyncConnection, function: str
+) -> None:
+    for role, allowed in (("app_api", True), ("app_jobs", False), ("app_platform", False)):
+        granted = await db_connection.scalar(
+            text("SELECT has_function_privilege(:r, :f, 'EXECUTE')"), {"r": role, "f": function}
+        )
+        assert granted is allowed, role

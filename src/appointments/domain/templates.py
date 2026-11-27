@@ -205,6 +205,7 @@ _BODIES = {
     ),
 }
 _SMS_OPTIONS = " Reply 1 to confirm, 2 to cancel, 3 to reschedule."
+_OFFER_OPTIONS = " Reply 1 to accept, 2 to decline."
 _EMAIL_OPTIONS = " Cancel: {{cancel_link}} Reschedule: {{reschedule_link}}"
 
 
@@ -212,5 +213,7 @@ def default_template(key: str, channel: str) -> Template:
     body = _BODIES[key]
     if key == "reminder":
         body += _EMAIL_OPTIONS if channel == "email" else _SMS_OPTIONS
+    if key == "waitlist_offer" and channel != "email":
+        body += _OFFER_OPTIONS
     subject = _SUBJECTS[key] if channel == "email" else None
     return Template(subject, body)

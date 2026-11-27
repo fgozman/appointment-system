@@ -39,7 +39,11 @@ async def postgres_checkpointer(
         "options": options,
     }
     pool: AsyncConnectionPool[AsyncConnection[Any]] = AsyncConnectionPool(
-        checkpoint_conninfo(database_url), max_size=POOL_SIZE, kwargs=kwargs, open=False
+        checkpoint_conninfo(database_url),
+        min_size=0,  # connect on first use: startup never waits for the database
+        max_size=POOL_SIZE,
+        kwargs=kwargs,
+        open=False,
     )
     await pool.open(wait=False)
     try:

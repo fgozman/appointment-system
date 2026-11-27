@@ -135,3 +135,11 @@ def test_T_P5_01_builtin_defaults_cover_every_key_and_channel() -> None:
 def test_T_P5_01_fee_text() -> None:
     assert fee_text(Decimal("150.00"), "RON") == "150.00 RON"
     assert fee_text(None, None) == ""
+
+
+@pytest.mark.parametrize("channel", ["sms", "whatsapp"])
+def test_T_P8_12_waitlist_offer_says_how_to_answer_by_message(channel: str) -> None:
+    assert default_template("waitlist_offer", channel).body.endswith(
+        "Reply 1 to accept, 2 to decline."
+    )
+    assert "Reply 1" not in default_template("waitlist_offer", "email").body

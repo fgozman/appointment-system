@@ -129,3 +129,21 @@ async def test_P5_brevo_email() -> None:
     route.mock(side_effect=httpx.ReadTimeout("slow"))
     with pytest.raises(DeliveryError):
         await brevo.send("ana@example.eu", "s", "b")
+
+
+@respx.mock
+async def test_T_P8_12_twilio_whatsapp_free_text_reply(twilio: TwilioMessaging) -> None:
+    route = respx.post(MESSAGES).mock(return_value=httpx.Response(201, json={"sid": "SM9"}))
+    assert await twilio.send_whatsapp_text("+40721234567", "Free times:\n1. 09:00") == "SM9"
+    sent = form(route.calls.last.request)
+    assert sent["To"] == "whatsapp:+40721234567"
+    assert sent["From"] == "whatsapp:+40700000001"
+    assert sent["Body"] == "Free times:\n1. 09:00"
+    assert "ContentSid" not in sent
+
+
+async def test_T_P8_12_unconfigured_messaging_refuses_free_text() -> None:
+    from appointments.adapters.unconfigured import UnconfiguredMessaging
+
+    with pytest.raises(DeliveryError):
+        await UnconfiguredMessaging().send_whatsapp_text("+40721234567", "x")

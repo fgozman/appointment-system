@@ -28,6 +28,7 @@ from appointments.services.client_verification import client_for_token
 
 SENSITIVE_PLACEHOLDER = "[sensitive]"
 FINAL = ("closed", "handed_off", "expired")
+NUMBERED_CHANNELS = ("whatsapp", "sms")
 
 
 @dataclass(frozen=True)
@@ -171,6 +172,9 @@ class Conversations:
         if rejection is not None:
             raise rejection
         current = cast(State, (await self._graph.aget_state(_config(session))).values)
+        if quick_reply_id is None and session["channel"] in NUMBERED_CHANNELS:
+            quick_reply_id = _numbered(current, text_in)
+            text_in = None if quick_reply_id else text_in
         _check_quick_reply(current, quick_reply_id)
         values = turn_input(
             inbound=text_in,
@@ -337,6 +341,15 @@ async def claim_idle(conn: AsyncConnection, now: datetime) -> dict[str, Any] | N
 async def _services(conn: AsyncConnection) -> list[dict[str, str]]:
     query = select(Service.id, Service.name).where(Service.active.is_(True)).order_by(Service.name)
     return [{"id": str(r.id), "name": r.name} for r in await conn.execute(query)]
+
+
+def _numbered(state: State, text_in: str | None) -> str | None:
+    """On WhatsApp/SMS quick replies are listed by number; `2` picks the second one."""
+    offered = (state.get("prompt") or {}).get("quick_replies", [])
+    answer = (text_in or "").strip().rstrip(".")
+    if answer.isdigit() and 1 <= int(answer) <= len(offered):
+        return offered[int(answer) - 1]["id"]
+    return None
 
 
 def _check_quick_reply(state: State, quick_reply_id: str | None) -> None:

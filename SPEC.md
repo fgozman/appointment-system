@@ -150,7 +150,7 @@ Supported domains (all configured, not coded separately):
 | --- | --- | --- |
 | `Clock` | `now() -> datetime (UTC)` | Fixed, advanceable |
 | `RandomSource` | `token(n)`, `digits(n)`, `choice(alphabet, n)` (reference codes) | Seeded |
-| `MessagingPort` | `send_whatsapp(to, template, vars)`, `send_sms(to, text)`; parse inbound and status callbacks | Records sent messages; can be set to fail per channel |
+| `MessagingPort` | `send_whatsapp(to, template, vars)`, `send_whatsapp_text(to, text)` (free-form reply inside the 24-hour window the client's message opened; Phase 8), `send_sms(to, text)`; parse inbound and status callbacks | Records sent messages; can be set to fail per channel |
 | `EmailPort` | `send(to, subject, body)` | Records; can fail |
 | `ChatModelFactory` | `for_node(node, company_id, escalation=False) -> ChatModel` (`escalation`: the node's `escalation_model`, else the `escalate` node's model); `ChatModel.structured(schema, system, user)` returns validated Pydantic output or raises `ModelUnavailableError` (no model, or every model failed) / `InvalidModelOutputError` (answer not in the schema) | Returns `FakeChatModel` with scripted outputs, per node if scripted so (Phase 8: `RegistryChatModelFactory` builds LangChain models from the registry, 12.3) |
 | `LanguageDetector` | `detect(text) -> (lang, confidence)` | Table-driven |
@@ -474,6 +474,8 @@ Who acts on an existing appointment (BR-07, BR-11): a principal with the `staff`
 | Method & path | Purpose |
 | --- | --- |
 | `POST /v1/inbound/twilio/messages` | WhatsApp/SMS from clients; verify `X-Twilio-Signature`; route to open session, pending reminder/offer, or new session (Phase 5: reminder threads; sessions and offer replies from Phase 8: in Phase 7 offers are answered through the API) |
+
+Inbound conversations (Phase 8): in order, (1) a button payload answers its reminder (`<choice>:<reference_code>`) or waitlist offer (`accept|decline:<offer_id>`); (2) an open session of that phone on that channel continues (an idle one expires and the message goes on); (3) a reminder thread takes the reply (Flow B, as in Phase 5); (4) a clear accept (`1`, `da`, `yes`, `accept`) or decline (`2`, `nu`, `no`, `decline`, `refuz`) answers the phone's latest open waitlist offer (accept books as `POST /v1/waitlist-offers/{id}/accept`; a closed offer → "no longer available", a refused booking → its reason; decline → "you stay on the waitlist"); (5) anything else starts a session (`verified`, BR-07) in the company where the phone is a known client with the latest activity (`coalesce(last_activity_at, created_at)`); unknown phones are ignored (ids-only log). Lookups use `inbound_open_session(phone, channel)`, `inbound_open_offers(phone)` and `inbound_client_company(phone)` (migration `0014`, `SECURITY DEFINER`, `EXECUTE` for `app_api`; suspended companies excluded). Conversation replies go back on the client's channel as one message: the turn's texts, then the quick replies numbered (`1. …`), and in WhatsApp/SMS sessions a number answer picks that quick reply. The default SMS/WhatsApp `waitlist_offer` text ends with "Reply 1 to accept, 2 to decline." |
 | `POST /v1/inbound/twilio/status` | Delivery status; failures trigger fallback |
 | `POST /v1/inbound/brevo/events` | Email delivered/bounced; verified by secret token |
 

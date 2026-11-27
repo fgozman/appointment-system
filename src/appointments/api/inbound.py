@@ -76,8 +76,8 @@ TwilioForm = Annotated[dict[str, str], Depends(_twilio_form)]
 
 @router.post("/twilio/messages", status_code=204, responses=DOCUMENTED, openapi_extra=FORM_BODY)
 async def twilio_message(form: TwilioForm, services: ServicesDep) -> Response:
-    """A WhatsApp/SMS message from a client: routed to its reminder thread (Flow B 3).
-    Messages without a thread start a conversation from Phase 8 on."""
+    """A WhatsApp/SMS message from a client: a reminder or waitlist offer reply, or a
+    conversation turn (started or continued); replies go back on the same channel."""
     found = twilio_signature.sender(form.get("From", ""))
     if found is not None:
         channel, phone = found
@@ -87,8 +87,15 @@ async def twilio_message(form: TwilioForm, services: ServicesDep) -> Response:
             form.get("Body") or None,
             form.get("ButtonPayload") or None,
         )
-        deps = RouteDeps(services.notices, services.waitlist, services.chat_models)
-        await inbound.route_reply(services.database, message, services.clock.now(), deps)
+        deps = RouteDeps(
+            services.notices,
+            services.waitlist,
+            services.chat_models,
+            services.conversations,
+            services.messaging,
+            services.random,
+        )
+        await inbound.route_message(services.database, message, services.clock.now(), deps)
     return Response(status_code=204)
 
 

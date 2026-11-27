@@ -32,5 +32,9 @@ class FakeMessaging:
     async def send_whatsapp(self, to: str, template: str, variables: Mapping[str, str]) -> str:
         return self._record(SentMessage("whatsapp", to, template=template, variables=variables))
 
+    async def send_whatsapp_text(self, to: str, text: str) -> str:
+        """A free-form reply inside the client's 24-hour window."""
+        return self._record(SentMessage("whatsapp", to, text=text))
+
     async def send_sms(self, to: str, text: str) -> str:
         return self._record(SentMessage("sms", to, text=text))

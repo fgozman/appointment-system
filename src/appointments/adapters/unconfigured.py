@@ -10,6 +10,9 @@ class UnconfiguredMessaging:
     async def send_whatsapp(self, to: str, template: str, variables: Mapping[str, str]) -> str:
         raise DeliveryError("no messaging provider configured")
 
+    async def send_whatsapp_text(self, to: str, text: str) -> str:
+        raise DeliveryError("no messaging provider configured")
+
     async def send_sms(self, to: str, text: str) -> str:
         raise DeliveryError("no messaging provider configured")
 

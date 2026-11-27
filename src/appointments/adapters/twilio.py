@@ -47,6 +47,12 @@ class TwilioMessaging:
     async def send_sms(self, to: str, text: str) -> str:
         return await self._send({"To": to, "From": self._sms_from, "Body": text})
 
+    async def send_whatsapp_text(self, to: str, text: str) -> str:
+        """Free-form text: only inside the 24-hour window the client's message opened."""
+        return await self._send(
+            {"To": f"whatsapp:{to}", "From": f"whatsapp:{self._whatsapp_from}", "Body": text}
+        )
+
     async def send_whatsapp(self, to: str, template: str, variables: Mapping[str, str]) -> str:
         content_sid = (await self._templates()).get(template)
         if content_sid is None:

@@ -21,7 +21,7 @@ from appointments.domain import booking as rules
 from appointments.domain.clients import ClientContact
 from appointments.domain.slots import Slot
 from appointments.domain.templates import fee_text, local_time
-from appointments.errors import AppError
+from appointments.errors import AppError, CommittedRejection
 from appointments.services import booking, waitlist
 from appointments.services.availability import (
     Context,
@@ -33,6 +33,7 @@ from appointments.services.availability import (
 ALL_SLOTS = 100_000
 COMMON_SERVICES = 5
 LOST = ("slot_taken", "hold_expired", "booking_window")
+UNRECOGNISED_LIMIT = 3
 
 
 @dataclass
@@ -149,6 +150,7 @@ async def _on_quick_reply(turn: Turn, quick_id: str) -> None:
             resource_id=None,
             resource_chosen=False,
             booking_data={},
+            rescheduling=None,
         )
         await _advance(turn)
     elif kind == "resource":
@@ -161,6 +163,8 @@ async def _on_quick_reply(turn: Turn, quick_id: str) -> None:
     elif quick_id == "change":
         await _release(turn)
         await _advance(turn)
+    elif kind == "existing":
+        await _on_existing(turn, value)
     elif quick_id == "waitlist:join":
         await _join_waitlist(turn)
     else:  # waitlist:no
@@ -178,7 +182,11 @@ async def _on_field_answer(turn: Turn, answer: str) -> None:
 async def _on_understanding(turn: Turn) -> None:
     understanding = turn.state.get("understanding")
     if understanding is None or not _recognised(turn, understanding):
-        turn.set(unrecognised=int(turn.state.get("unrecognised") or 0) + 1)
+        count = int(turn.state.get("unrecognised") or 0) + 1
+        turn.set(unrecognised=count)
+        if count >= UNRECOGNISED_LIMIT:
+            turn.set(handoff_reason="not_understood")  # A5
+            return
         _offer_services(turn, "not_understood")
         return
     if turn.state.get("step") == "confirm" and understanding.get("reply_choice") == "confirm":
@@ -208,6 +216,11 @@ async def _advance(turn: Turn) -> None:
         _offer_services(turn, "choose_service")
         return
     ctx = await service_context(turn.conn, uuid.UUID(service_id))
+    turn.set(
+        sensitive_keys=[f["key"] for f in ctx.service["required_fields"] if f.get("sensitive")]
+    )
+    if await _show_existing(turn, ctx):
+        return
     missing = rules.missing_fields(ctx.service["required_fields"], turn.get("booking_data") or {})
     if missing:
         wanted = next(f for f in ctx.service["required_fields"] if f["key"] == missing[0])
@@ -392,14 +405,26 @@ async def _location(conn: AsyncConnection, location_id: str | None) -> str | Non
 
 async def _commit(turn: Turn) -> None:
     ctx = await service_context(turn.conn, uuid.UUID(turn.get("service_id")))
-    request = booking.CommitRequest(
-        hold_id=uuid.UUID(turn.get("hold_id")),
-        booking_data=dict(turn.get("booking_data") or {}),
-        preferred_channel=None,
-    )
+    hold_id = uuid.UUID(turn.get("hold_id"))
+    rescheduling = turn.get("rescheduling")
     try:
         async with turn.conn.begin_nested():
-            booked = await booking.commit(turn.conn, request, turn.now, turn.deps.notices)
+            if rescheduling:
+                booked = await booking.reschedule(
+                    turn.conn,
+                    uuid.UUID(rescheduling),
+                    uuid.UUID(turn.state["client_id"]),
+                    None,
+                    hold_id,
+                    turn.now,
+                    turn.deps.waitlist,
+                    turn.deps.notices,
+                )
+            else:
+                request = booking.CommitRequest(
+                    hold_id, dict(turn.get("booking_data") or {}), preferred_channel=None
+                )
+                booked = await booking.commit(turn.conn, request, turn.now, turn.deps.notices)
     except AppError as error:
         turn.set(hold_id=None)
         await _failed(turn, ctx, error, _time(turn.get("hold_start")))
@@ -414,7 +439,7 @@ async def _commit(turn: Turn) -> None:
         "time_zone": tz.key,
     }
     turn.say(
-        "booked",
+        "rescheduled" if rescheduling else "booked",
         reference_code=row["reference_code"],
         service=ctx.service["name"],
         start_local=local_time(row["period"].lower, tz),
@@ -483,3 +508,77 @@ async def _join_waitlist(turn: Turn) -> None:
         time_zone=tz.key,
     )
     turn.set(step="done", status="closed")
+
+
+# --- Existing appointment (A7 → keep, Flow C reschedule, or book another) ---------------------
+
+
+async def _active_appointment(turn: Turn, service_id: uuid.UUID) -> dict[str, Any] | None:
+    """The client's next `booked`/`confirmed` appointment of the service not yet over."""
+    query = (
+        select(Appointment)
+        .where(
+            Appointment.client_id == uuid.UUID(turn.state["client_id"]),
+            Appointment.service_id == service_id,
+            Appointment.status.in_(rules.COUNTED_STATUSES),
+            func.upper(Appointment.period) > turn.now,
+        )
+        .order_by(Appointment.period)
+        .limit(1)
+    )
+    row = (await turn.conn.execute(query)).mappings().one_or_none()
+    return None if row is None else dict(row)
+
+
+async def _show_existing(turn: Turn, ctx: Context) -> bool:
+    """Only to a verified client (BR-07), once per service and not while rescheduling."""
+    service_id = str(ctx.service["id"])
+    checked = list(turn.get("existing_checked") or [])
+    if not turn.state.get("verified") or turn.get("rescheduling") or service_id in checked:
+        return False
+    existing = await _active_appointment(turn, ctx.service["id"])
+    turn.set(existing_checked=[*checked, service_id])
+    if existing is None:
+        return False
+    tz = ctx.time_zone
+    turn.say(
+        "existing",
+        service=ctx.service["name"],
+        start_local=local_time(existing["period"].lower, tz),
+        time_zone=tz.key,
+        reference_code=existing["reference_code"],
+    )
+    turn.offer("existing:keep", "label_keep")
+    turn.offer("existing:reschedule", "label_reschedule")
+    turn.offer("existing:another", "label_another")
+    turn.set(step="existing")
+    return True
+
+
+async def _on_existing(turn: Turn, choice: str) -> None:
+    if choice == "another":
+        await _advance(turn)
+        return
+    ctx = await service_context(turn.conn, uuid.UUID(turn.get("service_id")))
+    existing = await _active_appointment(turn, ctx.service["id"])
+    if existing is None:  # changed meanwhile: book as usual
+        await _advance(turn)
+        return
+    if choice == "keep":
+        turn.say("existing_kept", reference_code=existing["reference_code"])
+        turn.set(step="done", status="closed")
+        return
+    try:
+        await booking.check_cutoff(turn.conn, ctx, existing, "reschedule", turn.now)
+    except CommittedRejection:  # BR-11: the inbox item stays
+        turn.say("past_cutoff")
+        turn.set(step="intent")
+        return
+    turn.set(
+        rescheduling=str(existing["id"]),
+        resource_id=str(existing["resource_id"]),  # Flow C: the same resource by default
+        resource_chosen=True,
+        booking_data=dict(existing["booking_data"] or {}),
+        party_size=existing["party_size"],
+    )
+    await _offer_slots(turn, ctx)

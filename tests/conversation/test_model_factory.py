@@ -248,3 +248,16 @@ async def test_T_P8_01_every_model_failing_is_unavailable() -> None:
     down = _ScriptedLangChain(RuntimeError("down"))
     with pytest.raises(ModelUnavailableError):
         await LangChainChatModel([down]).structured(_Answer, "s", "u")  # type: ignore[list-item]
+
+
+async def test_T_P8_17_token_usage_is_counted_per_model() -> None:
+    from langchain_core.messages import AIMessage
+
+    raw = AIMessage(
+        content="", usage_metadata={"input_tokens": 120, "output_tokens": 15, "total_tokens": 135}
+    )
+    answer = {"raw": raw, "parsed": _Answer(value=1), "parsing_error": None}
+    model = LangChainChatModel([_ScriptedLangChain(answer, answer)])  # type: ignore[list-item]
+    await model.structured(_Answer, "s", "u")
+    await model.structured(_Answer, "s", "u")
+    assert (model.usage.calls, model.usage.input_tokens, model.usage.output_tokens) == (2, 240, 30)

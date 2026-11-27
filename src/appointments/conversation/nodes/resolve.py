@@ -24,7 +24,7 @@ async def resolve_and_match(state: State, deps: Deps) -> dict[str, Any]:
     if understanding.get("service_text"):
         services = [Named(uuid.UUID(s["id"]), s["name"]) for s in state.get("services", [])]
         found = await match_service(
-            understanding["service_text"], services, company_id, deps.models
+            understanding["service_text"], services, company_id, deps.models_for(state)
         )
         update["service_unmatched"] = not found
         if len(found) == 1:

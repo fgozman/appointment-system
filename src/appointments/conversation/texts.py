@@ -31,6 +31,17 @@ EN: dict[str, str] = {
     "{until_local} ({time_zone}). We will message you if a time frees up.",
     "waitlist_failed": "Sorry, you could not join the waitlist. {detail}",
     "waitlist_declined": "All right. Is there anything else I can help with?",
+    "existing": "You already have {service} on {start_local} ({time_zone}), reference "
+    "{reference_code}. Would you like to keep it, reschedule it or book another?",
+    "existing_kept": "Fine, your appointment {reference_code} stays as it is.",
+    "rescheduled": "Rescheduled! Your new reference is {reference_code}: {service} on "
+    "{start_local} ({time_zone}).",
+    "past_cutoff": "It is too late to change this appointment online; the company has been "
+    "told and will contact you.",
+    "label_keep": "Keep it",
+    "label_reschedule": "Reschedule",
+    "label_another": "Book another",
+    "handed_off": "Sorry, I could not help with this. A member of staff will contact you.",
     "faq_answer": "{answer}",
     "faq_unknown": "Sorry, I don't have an answer to that. The staff can help you.",
     "fee": ", fee {fee}",
@@ -74,6 +85,17 @@ RO: dict[str, str] = {
     "{until_local} ({time_zone}). Vă scriem dacă se eliberează o oră.",
     "waitlist_failed": "Ne pare rău, nu ați putut intra pe lista de așteptare. {detail}",
     "waitlist_declined": "Bine. Vă mai putem ajuta cu ceva?",
+    "existing": "Aveți deja {service} pe {start_local} ({time_zone}), referința "
+    "{reference_code}. Doriți să o păstrați, să o reprogramați sau să faceți alta?",
+    "existing_kept": "Bine, programarea {reference_code} rămâne neschimbată.",
+    "rescheduled": "Reprogramare făcută! Noua referință este {reference_code}: {service} pe "
+    "{start_local} ({time_zone}).",
+    "past_cutoff": "Este prea târziu pentru a modifica online această programare; firma a fost "
+    "anunțată și vă va contacta.",
+    "label_keep": "O păstrez",
+    "label_reschedule": "Reprogramez",
+    "label_another": "Fac alta",
+    "handed_off": "Ne pare rău, nu v-am putut ajuta. Un coleg vă va contacta.",
     "faq_answer": "{answer}",
     "faq_unknown": "Ne pare rău, nu avem un răspuns la această întrebare. Personalul vă "
     "poate ajuta.",

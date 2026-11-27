@@ -375,7 +375,7 @@ async def cancel(
     status = checked_transition(row["status"], "cancelled")
     ctx = await service_context(conn, row["service_id"], require_active=False)
     if client_id is not None:
-        await _check_cutoff(conn, ctx, row, "cancel", now)
+        await check_cutoff(conn, ctx, row, "cancel", now)
     reason = "client_request" if client_id is not None else "staff_request"
     changes = {"status": status, "cancelled_at": now, "cancel_reason": reason}
     updated = await _update(conn, row, changes, now)
@@ -388,7 +388,7 @@ async def cancel(
     return Booked(updated, ctx)
 
 
-async def _check_cutoff(
+async def check_cutoff(
     conn: AsyncConnection, ctx: Context, row: dict[str, Any], action: str, now: datetime
 ) -> None:
     cutoff = ctx.policy.cancellation_cutoff_minutes
@@ -441,7 +441,7 @@ async def reschedule(
     booked_status = checked_transition(hold["status"], "booked")
     ctx = await service_context(conn, old["service_id"])
     if client_id is not None:
-        await _check_cutoff(conn, ctx, old, "reschedule", now)
+        await check_cutoff(conn, ctx, old, "reschedule", now)
     _check_window(ctx, hold["period"].lower, now)
     cancelled = await _update(
         conn,
@@ -470,6 +470,19 @@ async def release_hold(
         conn, hold, {"status": checked_transition(hold["status"], "expired")}, now
     )
     await waitlist.capacity_freed(conn, released)
+
+
+async def release_session_holds(
+    conn: AsyncConnection, session_id: uuid.UUID, now: datetime, waitlist: CapacityFreedHook
+) -> None:
+    """A session ends (closed, handed off, idle): its holds free their slots (Flow A6)."""
+    holds = await conn.execute(
+        select(Appointment.id).where(
+            Appointment.session_id == session_id, Appointment.status == "held"
+        )
+    )
+    for hold_id in holds.scalars().all():
+        await release_hold(conn, hold_id, now, waitlist)
 
 
 async def auto_cancel(

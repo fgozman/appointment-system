@@ -1,0 +1,100 @@
+{"language": "ro", "text": "Da, confirm", "expected": "confirm"}
+{"language": "ro", "text": "Confirm prezența", "expected": "confirm"}
+{"language": "ro", "text": "Vin sigur", "expected": "confirm"}
+{"language": "ro", "text": "Da, voi fi acolo", "expected": "confirm"}
+{"language": "ro", "text": "Ok, ne vedem mâine", "expected": "confirm"}
+{"language": "ro", "text": "Perfect, vin", "expected": "confirm"}
+{"language": "ro", "text": "Confirmat", "expected": "confirm"}
+{"language": "ro", "text": "Da", "expected": "confirm"}
+{"language": "ro", "text": "Bineînțeles că vin", "expected": "confirm"}
+{"language": "ro", "text": "Sigur, rămâne cum am stabilit", "expected": "confirm"}
+{"language": "ro", "text": "Confirm, mulțumesc", "expected": "confirm"}
+{"language": "ro", "text": "Da da, vin la ora stabilită", "expected": "confirm"}
+{"language": "ro", "text": "Rămâne valabil", "expected": "confirm"}
+{"language": "ro", "text": "Nu mai pot veni, anulați", "expected": "cancel"}
+{"language": "ro", "text": "Anulez", "expected": "cancel"}
+{"language": "ro", "text": "Vă rog anulați programarea", "expected": "cancel"}
+{"language": "ro", "text": "Nu vin", "expected": "cancel"}
+{"language": "ro", "text": "Renunț", "expected": "cancel"}
+{"language": "ro", "text": "Am răcit, nu pot ajunge, anulați vă rog", "expected": "cancel"}
+{"language": "ro", "text": "Anulare", "expected": "cancel"}
+{"language": "ro", "text": "Nu mai am nevoie de programare", "expected": "cancel"}
+{"language": "ro", "text": "Ștergeți programarea", "expected": "cancel"}
+{"language": "ro", "text": "Din păcate trebuie să anulez", "expected": "cancel"}
+{"language": "ro", "text": "Nu, nu mai vin", "expected": "cancel"}
+{"language": "ro", "text": "Anulați, mulțumesc", "expected": "cancel"}
+{"language": "ro", "text": "Pot să mut programarea?", "expected": "reschedule"}
+{"language": "ro", "text": "Aș vrea altă oră", "expected": "reschedule"}
+{"language": "ro", "text": "Reprogramare vă rog", "expected": "reschedule"}
+{"language": "ro", "text": "Se poate pe altă zi?", "expected": "reschedule"}
+{"language": "ro", "text": "Mutați-mă pe săptămâna viitoare", "expected": "reschedule"}
+{"language": "ro", "text": "Nu pot atunci, dar aș vrea altă dată", "expected": "reschedule"}
+{"language": "ro", "text": "Schimbați ora, vă rog", "expected": "reschedule"}
+{"language": "ro", "text": "Aș prefera după-amiaza", "expected": "reschedule"}
+{"language": "ro", "text": "Reprogramez", "expected": "reschedule"}
+{"language": "ro", "text": "Pot veni joi în loc de marți?", "expected": "reschedule"}
+{"language": "ro", "text": "Vreau să schimb data", "expected": "reschedule"}
+{"language": "ro", "text": "Altă zi, se poate?", "expected": "reschedule"}
+{"language": "ro", "text": "Ce?", "expected": null}
+{"language": "ro", "text": "Cine sunteți?", "expected": null}
+{"language": "ro", "text": "Cât costă?", "expected": null}
+{"language": "ro", "text": "Unde e cabinetul?", "expected": null}
+{"language": "ro", "text": "Mulțumesc", "expected": null}
+{"language": "ro", "text": "Hmm", "expected": null}
+{"language": "ro", "text": "Am primit mesajul", "expected": null}
+{"language": "ro", "text": "Poate", "expected": null}
+{"language": "ro", "text": "Nu știu încă", "expected": null}
+{"language": "ro", "text": "Vă sun eu", "expected": null}
+{"language": "ro", "text": "Bună ziua", "expected": null}
+{"language": "ro", "text": "Trebuie să aduc ceva?", "expected": null}
+{"language": "ro", "text": "La ce etaj?", "expected": null}
+{"language": "en", "text": "Yes, confirm", "expected": "confirm"}
+{"language": "en", "text": "Confirmed", "expected": "confirm"}
+{"language": "en", "text": "I'll be there", "expected": "confirm"}
+{"language": "en", "text": "Yes, see you tomorrow", "expected": "confirm"}
+{"language": "en", "text": "Sure, I'm coming", "expected": "confirm"}
+{"language": "en", "text": "Yes", "expected": "confirm"}
+{"language": "en", "text": "Definitely coming", "expected": "confirm"}
+{"language": "en", "text": "Confirm please", "expected": "confirm"}
+{"language": "en", "text": "All good, I'll come", "expected": "confirm"}
+{"language": "en", "text": "Yep", "expected": "confirm"}
+{"language": "en", "text": "Still on, thanks", "expected": "confirm"}
+{"language": "en", "text": "Of course I'll attend", "expected": "confirm"}
+{"language": "en", "text": "That works, confirmed", "expected": "confirm"}
+{"language": "en", "text": "I can't come, please cancel", "expected": "cancel"}
+{"language": "en", "text": "Cancel", "expected": "cancel"}
+{"language": "en", "text": "Please cancel my appointment", "expected": "cancel"}
+{"language": "en", "text": "Not coming", "expected": "cancel"}
+{"language": "en", "text": "I'm out, cancel it", "expected": "cancel"}
+{"language": "en", "text": "I'm sick, I can't make it, cancel please", "expected": "cancel"}
+{"language": "en", "text": "Cancellation please", "expected": "cancel"}
+{"language": "en", "text": "I don't need the appointment any more", "expected": "cancel"}
+{"language": "en", "text": "Delete my booking", "expected": "cancel"}
+{"language": "en", "text": "Unfortunately I have to cancel", "expected": "cancel"}
+{"language": "en", "text": "No, I won't come", "expected": "cancel"}
+{"language": "en", "text": "Cancel, thanks", "expected": "cancel"}
+{"language": "en", "text": "Can I move my appointment?", "expected": "reschedule"}
+{"language": "en", "text": "I'd like another time", "expected": "reschedule"}
+{"language": "en", "text": "Reschedule please", "expected": "reschedule"}
+{"language": "en", "text": "Could we do another day?", "expected": "reschedule"}
+{"language": "en", "text": "Move me to next week", "expected": "reschedule"}
+{"language": "en", "text": "I can't then, but I'd like another slot", "expected": "reschedule"}
+{"language": "en", "text": "Change the time please", "expected": "reschedule"}
+{"language": "en", "text": "I'd prefer the afternoon", "expected": "reschedule"}
+{"language": "en", "text": "I want to reschedule", "expected": "reschedule"}
+{"language": "en", "text": "Can I come Thursday instead of Tuesday?", "expected": "reschedule"}
+{"language": "en", "text": "I need to change the date", "expected": "reschedule"}
+{"language": "en", "text": "Another day, is that possible?", "expected": "reschedule"}
+{"language": "en", "text": "What?", "expected": null}
+{"language": "en", "text": "Who is this?", "expected": null}
+{"language": "en", "text": "How much does it cost?", "expected": null}
+{"language": "en", "text": "Where is the clinic?", "expected": null}
+{"language": "en", "text": "Thanks", "expected": null}
+{"language": "en", "text": "Hmm", "expected": null}
+{"language": "en", "text": "Got the message", "expected": null}
+{"language": "en", "text": "Maybe", "expected": null}
+{"language": "en", "text": "Not sure yet", "expected": null}
+{"language": "en", "text": "I'll call you", "expected": null}
+{"language": "en", "text": "Hello", "expected": null}
+{"language": "en", "text": "Do I need to bring anything?", "expected": null}
+{"language": "en", "text": "Which floor?", "expected": null}

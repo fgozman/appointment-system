@@ -8,24 +8,14 @@ import uuid
 from datetime import timedelta
 from typing import Any
 
-import pytest
 from sqlalchemy import text
 
 from tests.api.booking import PHONE, TUESDAY, Desk, desk, local, utc
-from tests.api.conversation import Chat, reply_ids, text_of, understood
-from tests.fakes.chat_model import FakeChatModelFactory
+from tests.api.conversation import CARDIO, Chat, chat, reply_ids, text_of, understood
+from tests.api.test_appointment_actions import client_token
 from tests.integration import factories
 
-__all__ = ["desk"]
-
-CARDIO = "Consultație cardiologie"
-
-
-@pytest.fixture
-async def chat(api: Any, desk: Desk, chat_models: FakeChatModelFactory) -> Chat:
-    await desk.set_service(name=CARDIO)
-    key = await desk.tenant.api_key(("conversation",))
-    return Chat(api, desk, chat_models, key)
+__all__ = ["chat", "desk"]
 
 
 async def _rows(desk: Desk, sql: str, **params: Any) -> list[Any]:
@@ -422,3 +412,276 @@ async def test_T_P8_05_refused_commit_is_explained(chat: Chat, desk: Desk) -> No
     refused = await chat.pick("confirm")
     assert refused["appointment"] is None
     assert "most active appointments" in text_of(refused)
+
+
+# --- T-P8-09: A5 handoff ----------------------------------------------------------------------
+
+
+async def _inbox(desk: Desk) -> list[Any]:
+    return await _rows(desk, "SELECT * FROM inbox_items WHERE company_id = :c ORDER BY created_at")
+
+
+async def test_T_P8_09_three_unrecognised_turns_hand_off(chat: Chat, desk: Desk) -> None:
+    await desk.conn.execute(
+        text("UPDATE companies SET inbox_email = 'desk@example.eu' WHERE id = :c"),
+        {"c": desk.tenant.company_id},
+    )
+    await chat.start(language="en")
+    found = await chat.say("cardio", understood(service_text="cardio"))
+    await chat.pick(found["slots"][0]["quick_reply_id"])
+    for word in ("blah", "pizza"):
+        turn = await chat.say(word, understood(intent="other"))
+        assert turn["session"]["status"] == "open"
+    chat.models.for_node_model("handoff_summary").script(
+        {"summary": "Client wanted cardiology, then wrote things not understood."}
+    )
+
+    handed = await chat.say("qwerty", understood(intent="other"))
+
+    assert handed["session"]["status"] == "handed_off"
+    assert "staff" in text_of(handed).lower()
+    assert handed["quick_replies"] == []
+    (item,) = await _inbox(desk)
+    assert item.kind == "not_understood"
+    assert item.summary == "Client wanted cardiology, then wrote things not understood."
+    assert str(item.session_id) == chat.session_id
+    assert item.client_id is not None
+    (hold,) = await _appointments(desk)
+    assert hold.status == "expired"
+    prompt = chat.models.nodes["handoff_summary"].calls[0]
+    assert "qwerty" in prompt.user
+    assert "cardio" in prompt.user
+    alerts = await _rows(desk, "SELECT * FROM notifications WHERE template_key = 'staff_alert'")
+    assert len(alerts) == 1
+    assert (await chat.send(expect=409, text="hello"))["code"] == "session_closed"
+
+
+async def test_T_P8_09_failed_escalation_hands_off_at_once(chat: Chat, desk: Desk) -> None:
+    await chat.start(language="en")
+    chat.models.for_node_model("understand_message").script({"intent": "x"}, {"intent": "y"})
+    chat.models.escalation.script({"intent": "z"})
+    chat.models.unavailable.add("handoff_summary")
+
+    handed = await chat.send(text="I want to complain about my bill")
+
+    assert handed["session"]["status"] == "handed_off"
+    (item,) = await _inbox(desk)
+    assert item.kind == "handoff"
+    assert item.summary  # a fixed summary when the model is unavailable
+    assert "complain" not in item.summary
+
+
+# --- T-P8-15: turn limit ----------------------------------------------------------------------
+
+
+async def test_T_P8_15_turn_limit_hands_off(chat: Chat, desk: Desk) -> None:
+    await desk.conn.execute(
+        text("UPDATE companies SET max_turns_per_session = 3 WHERE id = :c"),
+        {"c": desk.tenant.company_id},
+    )
+    await chat.start(language="en")
+    found = await chat.say("cardio", understood(service_text="cardio"))
+    second = await chat.pick(found["slots"][0]["quick_reply_id"])
+    assert second["session"]["turns"] == 2
+    assert second["session"]["status"] == "open"
+
+    handed = await chat.pick("confirm")  # the third turn reaches the limit
+
+    assert handed["session"]["status"] == "handed_off"
+    assert handed["session"]["turns"] == 3
+    assert handed["appointment"] is None
+    (item,) = await _inbox(desk)
+    assert item.kind == "handoff"
+    assert "turn limit" in item.summary
+    (hold,) = await _appointments(desk)
+    assert hold.status == "expired"
+
+
+# --- T-P8-10: A6 idle timeout -----------------------------------------------------------------
+
+
+async def _session_row(desk: Desk, session_id: str) -> Any:
+    (row,) = await _rows(desk, "SELECT * FROM sessions WHERE id = :s", s=session_id)
+    return row
+
+
+async def test_T_P8_10_idle_session_expires_and_releases_its_hold(
+    chat: Chat, desk: Desk, clock: Any, worker: Any
+) -> None:
+    await desk.set_service(hold_minutes=60)
+    await chat.start(language="en")
+    found = await chat.say("cardio", understood(service_text="cardio"))
+    await chat.pick(found["slots"][0]["quick_reply_id"])
+    busy = Chat(chat.api, desk, chat.models, chat.key)
+    await busy.start(language="en", client={"phone": "+40721999888"})
+
+    clock.advance(timedelta(minutes=14, seconds=59))
+    assert (await worker.run_once())["sessions"] == 0
+    await busy.say("hello", understood(intent="book"))  # keeps the second session alive
+    clock.advance(timedelta(seconds=1))
+    assert (await worker.run_once())["sessions"] == 1
+
+    idle = await _session_row(desk, chat.session_id)
+    assert (idle.status, idle.ended_at) == ("expired", clock.now())
+    (hold,) = await _appointments(desk)
+    assert hold.status == "expired"
+    assert (await _session_row(desk, busy.session_id)).status == "open"
+    assert (await chat.send(expect=409, text="hello"))["code"] == "session_closed"
+
+
+async def test_T_P8_10_a_late_message_finds_the_session_expired(
+    chat: Chat, desk: Desk, clock: Any
+) -> None:
+    await desk.set_service(hold_minutes=60)
+    await chat.start(language="en")
+    found = await chat.say("cardio", understood(service_text="cardio"))
+    await chat.pick(found["slots"][0]["quick_reply_id"])
+    clock.advance(timedelta(minutes=15))
+
+    late = await chat.send(expect=409, text="yes")
+
+    assert late["code"] == "session_closed"
+    assert (await _session_row(desk, chat.session_id)).status == "expired"
+    (hold,) = await _appointments(desk)
+    assert hold.status == "expired"
+
+
+# --- T-P8-11: A7 existing appointment ---------------------------------------------------------
+
+NEXT_TUESDAY = TUESDAY + timedelta(days=7)
+
+
+async def _existing(chat: Chat, desk: Desk, messaging: Any) -> tuple[uuid.UUID, str]:
+    """A booked appointment next Tuesday 10:00 and a client token for its client."""
+    client_id = await factories.create_client(
+        desk.conn, desk.tenant.company_id, phone_e164=PHONE, name="Ana Pop"
+    )
+    await desk.conn.execute(
+        text(
+            "INSERT INTO client_consents (company_id, client_id, channel, granted, source, "
+            "recorded_at) VALUES (:c, :client, 'sms', true, 'api', now())"
+        ),
+        {"c": desk.tenant.company_id, "client": client_id},
+    )
+    appointment_id = await desk.booked(local(NEXT_TUESDAY, 10), client_id)
+    return appointment_id, await client_token(chat.api, desk, messaging)
+
+
+async def test_T_P8_11_existing_appointment_shown_with_choices(
+    chat: Chat, desk: Desk, messaging: Any
+) -> None:
+    appointment_id, token = await _existing(chat, desk, messaging)
+    await chat.start(language="en", client_token=token)
+    shown = await chat.say("cardio", understood(service_text="cardio"))
+    (existing,) = await _rows(desk, "SELECT * FROM appointments WHERE id = :a", a=appointment_id)
+    assert existing.reference_code in text_of(shown)
+    assert "2026-03-10 10:00" in text_of(shown)
+    assert reply_ids(shown) == ["existing:keep", "existing:reschedule", "existing:another"]
+
+    kept = await chat.pick("existing:keep")
+    assert kept["session"]["status"] == "closed"
+    (still,) = await _rows(desk, "SELECT status FROM appointments WHERE id = :a", a=appointment_id)
+    assert still.status == "booked"
+
+
+async def test_T_P8_11_reschedule_from_the_conversation(
+    chat: Chat, desk: Desk, messaging: Any
+) -> None:
+    appointment_id, token = await _existing(chat, desk, messaging)
+    await desk.resource("Dr. Ionescu")
+    await chat.start(language="en", client_token=token)
+    await chat.say("cardio", understood(service_text="cardio"))
+    slots = await chat.pick("existing:reschedule")
+    assert {s["resource_id"] for s in slots["slots"]} == {str(desk.resource_id)}  # same resource
+    summary = await chat.pick(slots["slots"][0]["quick_reply_id"])
+    assert utc(summary["summary"]["start"]) == local(TUESDAY, 9)
+
+    done = await chat.pick("confirm")
+
+    new = done["appointment"]
+    assert new["status"] == "booked"
+    assert new["reference_code"] in text_of(done)
+    assert done["session"]["status"] == "closed"
+    (old,) = await _rows(desk, "SELECT * FROM appointments WHERE id = :a", a=appointment_id)
+    assert (old.status, old.cancel_reason) == ("cancelled", "rescheduled")
+    (moved,) = await _rows(desk, "SELECT * FROM appointments WHERE id = :a", a=new["id"])
+    assert moved.rescheduled_from_id == appointment_id
+
+
+async def test_T_P8_11_book_another_continues(chat: Chat, desk: Desk, messaging: Any) -> None:
+    _, token = await _existing(chat, desk, messaging)
+    await chat.start(language="en", client_token=token)
+    await chat.say("cardio", understood(service_text="cardio"))
+    another = await chat.pick("existing:another")
+    assert another["slots"]
+    summary = await chat.pick(another["slots"][0]["quick_reply_id"])
+    done = await chat.pick("confirm")
+    assert summary["summary"] is not None
+    assert done["appointment"]["status"] == "booked"
+
+
+async def test_T_P8_11_reschedule_past_the_cutoff_is_refused(
+    chat: Chat, desk: Desk, messaging: Any
+) -> None:
+    await desk.set_service(cancellation_cutoff_minutes=60 * 24 * 10)
+    appointment_id, token = await _existing(chat, desk, messaging)
+    await chat.start(language="en", client_token=token)
+    await chat.say("cardio", understood(service_text="cardio"))
+    refused = await chat.pick("existing:reschedule")
+    assert "too late" in text_of(refused).lower()
+    (item,) = await _inbox(desk)
+    assert (item.kind, item.appointment_id) == ("past_cutoff", appointment_id)
+
+
+async def test_T_P8_11_unverified_client_is_not_shown_the_appointment(
+    chat: Chat, desk: Desk, messaging: Any
+) -> None:
+    await _existing(chat, desk, messaging)
+    await chat.start(language="en")
+    found = await chat.say("cardio", understood(service_text="cardio"))
+    assert "existing:keep" not in reply_ids(found)
+    assert found["slots"]
+
+
+async def test_T_P8_11_a_token_of_another_client_is_refused(
+    chat: Chat, desk: Desk, messaging: Any
+) -> None:
+    _, token = await _existing(chat, desk, messaging)
+    problem = await chat.start(
+        expect=401, client_token=token, client={"phone": "+40721999888"}, language="en"
+    )
+    assert problem["code"] == "unauthorized"
+
+
+# --- T-P8-14: no codes or sensitive values reach a model -------------------------------------
+
+CNP = "1900101123456"
+
+
+async def test_T_P8_14_model_inputs_never_contain_codes_or_sensitive_values(
+    chat: Chat, desk: Desk
+) -> None:
+    fields = '[{"key": "cnp", "label": "Personal ID", "type": "text", "sensitive": true}]'
+    await desk.conn.execute(
+        text("UPDATE services SET required_fields = CAST(:f AS jsonb) WHERE id = :s"),
+        {"f": fields, "s": desk.service_id},
+    )
+    await _faq(desk, "Is there parking?", "Free parking behind the clinic.")
+    await chat.start(language="en")
+    await chat.pick(f"service:{desk.service_id}")
+    found = await chat.send(text=CNP)  # the field answer itself never reaches a model
+    assert found["slots"]
+    chat.models.for_node_model("answer_question").script({"faq_number": 1})
+    await chat.say(
+        f"my ID is {CNP} and the code was 482913, is there parking?",
+        understood(intent="question"),
+    )
+    for word in ("blah", "pizza", f"again {CNP} 482913"):
+        await chat.say(word, understood(intent="other"))
+
+    prompts = chat.models.prompts()
+    assert {p.schema.__name__ for p in prompts} >= {"Understanding", "FaqPick", "HandoffSummary"}
+    for prompt in prompts:
+        for secret in (CNP, "482913"):
+            assert secret not in prompt.system
+            assert secret not in prompt.user

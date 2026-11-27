@@ -63,6 +63,7 @@ docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse
 | `OPENAI_API_KEY` | — | Models with provider `openai_compatible` (Mistral, vLLM …; the URL is the registry `base_url`) |
 | `AWS_REGION` (+ AWS default credentials) | — | Models with provider `bedrock` (an EU region) |
 | `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` (+ Google default credentials) | — | Models with provider `vertex` (an EU location) |
+| `EVAL_MODELS` | `anthropic:claude-haiku-5-5` | `-m eval` only: models to evaluate, `provider:model[@base_url]`, comma separated |
 
 Signing keys are fetched from `<issuer>/protocol/openid-connect/certs` and cached for 10 minutes.
 Which model each conversation node uses comes from the model registry (`/v1/model-registry`,
@@ -107,7 +108,7 @@ uv run appointments worker --once   # one pass over every job, then exit
 docker compose --profile worker up -d --build worker   # the worker as a container (local stack)
 ```
 
-Jobs per pass: waitlist offer timeouts, expired holds, confirmation deadlines, reminders,
+Jobs per pass: waitlist offer timeouts, idle conversation sessions, expired holds, confirmation deadlines, reminders,
 daily agenda (18:00 company time), waitlist entry expiry, notifications, webhook deliveries.
 `DATABASE_URL` must connect as `app_jobs` (BYPASSRLS); jobs claim rows with
 `FOR UPDATE SKIP LOCKED` (waitlist offers lock their slot first), so several workers can run at once. Notifications are queued in the
@@ -130,7 +131,8 @@ Migration `0005` adds `SECURITY DEFINER` auth lookups (executable only by `app_a
 `0006` lets the key lookup return `last_used_at` (updated at most once a minute);
 `0007` adds `client_tokens` (hashed client tokens issued after a one-time code, SPEC BR-07).
 `0011` lets waitlist offers name their slot and go out without a hold (`waitlist_first` off).
-`0012` orders conversation transcripts (`messages.seq`).
+`0012` orders conversation transcripts (`messages.seq`); `0013` adds the LangGraph checkpoint
+tables in schema `langgraph` (granted to `app_api` and `app_jobs`).
 
 ## Conversation
 
@@ -139,7 +141,18 @@ the assistant's messages, quick replies (services, resources, slots, confirm/cha
 slots with fee and time zone, the summary to confirm, and the booked appointment. Answer with
 `POST /v1/sessions/{id}/messages` (`{text}` or `{quick_reply_id}`); `GET /v1/sessions/{id}` (also
 `staff`) returns the transcript; `POST /v1/sessions/{id}/close` releases the session's holds.
-The graph (`src/appointments/conversation/`) is checkpointed per session thread.
+The graph (`src/appointments/conversation/`) is checkpointed per session thread in PostgreSQL
+(`DATABASE_URL`, schema `langgraph`). Send `X-Client-Token` when starting to let a verified client
+see and reschedule an existing appointment. Idle sessions expire after `session_idle_minutes`
+(worker job `sessions`); three unrecognised messages or the turn limit hand the session to staff.
+
+Model evaluations (opt-in, real models, test data only, never in CI):
+
+```bash
+EVAL_MODELS="anthropic:claude-haiku-5-5,ollama:llama3.1@http://localhost:11434" uv run pytest -m eval -s
+```
+
+Reports go to `tests/eval/reports/`; prices per million tokens to `tests/eval/prices.json`.
 
 Until Phase 5 adds the Twilio and Brevo adapters, the API runs with unconfigured messaging and
 email adapters that refuse every send, so one-time codes are not delivered outside tests.

@@ -31,6 +31,7 @@ dependencies = [
     "rapidfuzz>=3.10",
     "phonenumbers>=8.13",
     "typer>=0.13",
+    "psycopg[binary]>=3.2",
 ]
 
 [project.scripts]

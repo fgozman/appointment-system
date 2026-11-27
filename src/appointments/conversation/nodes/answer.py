@@ -60,7 +60,7 @@ async def _pick(state: State, deps: Deps, entries: list[dict[str, Any]]) -> str 
         f"{n}. Q: {e['question']}\n   A: {e['answer']}" for n, e in enumerate(entries, start=1)
     )
     try:
-        model = await deps.models.for_node(NODE, uuid.UUID(state["company_id"]))
+        model = await deps.models_for(state).for_node(NODE, uuid.UUID(state["company_id"]))
         pick = await model.structured(
             FaqPick, SYSTEM.format(entries=listed), str(state.get("inbound") or "")
         )

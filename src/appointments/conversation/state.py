@@ -35,7 +35,10 @@ class State(TypedDict, total=False):
     client_id: str
     channel: str
     language: str
+    language_fixed: bool  # given at session start: never re-detected
+    company_languages: dict[str, Any]  # {default, supported, pivot} (BR-13)
     status: str  # open, closed, handed_off
+    verified: bool  # BR-07: the client proved the contact (client token, own phone)
     # Catalogue for this turn (loaded by the session service)
     services: list[dict[str, str]]
     # Booking in progress
@@ -48,11 +51,14 @@ class State(TypedDict, total=False):
     range_to: str | None
     party_size: int | None
     booking_data: dict[str, Any]
+    sensitive_keys: list[str]  # booking fields never shown to a model
     asking_field: str | None
     asking_sensitive: bool
     slot_options: dict[str, dict[str, Any]]
     hold_id: str | None
     hold_start: str | None
+    existing_checked: list[str]  # services whose active appointment was shown (A7)
+    rescheduling: str | None  # the appointment being moved (A7 → Flow C)
     prompt: Prompt
     unrecognised: int
     # This turn
@@ -62,6 +68,7 @@ class State(TypedDict, total=False):
     understanding: dict[str, Any] | None
     escalation_failed: bool
     service_unmatched: bool
+    handoff_reason: str | None  # not_understood, handoff, max_turns
     replies: list[Reply]
     quick_replies: list[QuickReply]
     slots: list[dict[str, Any]]
@@ -81,6 +88,7 @@ def turn_input(**values: Any) -> dict[str, Any]:
         "understanding": None,
         "escalation_failed": False,
         "service_unmatched": False,
+        "handoff_reason": None,
         "replies": [],
         "quick_replies": [],
         "slots": [],

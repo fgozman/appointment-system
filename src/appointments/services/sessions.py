@@ -9,20 +9,22 @@ session's new status. Transcripts never hold sensitive field answers.
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, cast
 
 from langchain_core.runnables import RunnableConfig
-from sqlalchemy import insert, select, text, update
+from sqlalchemy import TIMESTAMP, insert, literal, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from appointments.conversation.deps import Deps
 from appointments.conversation.graph import Graph
 from appointments.conversation.state import State, turn_input
-from appointments.db.models import Appointment, Client, Message, Service, Session
+from appointments.db.models import Client, Company, Message, Service, Session
 from appointments.domain.clients import ClientContact
 from appointments.errors import AppError, not_found
+from appointments.ports.waitlist import CapacityFreedHook
 from appointments.services import booking, clients, company_settings, no_shows, notifications
+from appointments.services.client_verification import client_for_token
 
 SENSITIVE_PLACEHOLDER = "[sensitive]"
 FINAL = ("closed", "handed_off", "expired")
@@ -37,6 +39,8 @@ class StartRequest:
     first_message: str | None = None
     consents: tuple[str, ...] = ()
     preferred_channel: str | None = None
+    client_token: str | None = None
+    verified: bool = False  # the channel itself proves the contact (inbound WhatsApp/SMS)
 
 
 @dataclass(frozen=True)
@@ -57,6 +61,10 @@ class Conversations:
         self._deps = deps
 
     @property
+    def checkpointer(self) -> Any:
+        return self._graph.checkpointer
+
+    @property
     def _now(self) -> datetime:
         return self._deps.clock.now()
 
@@ -65,6 +73,9 @@ class Conversations:
         async with self._deps.database.tenant(company_id) as conn:
             client = await clients.find_or_create(
                 conn, company_id, request.contact, request.client_name
+            )
+            verified = request.verified or await _token_verifies(
+                conn, request.client_token, client["id"], self._now
             )
             no_shows.check_not_blocked(
                 await no_shows.client_standing(conn, client["id"], self._now)
@@ -81,6 +92,9 @@ class Conversations:
             "channel": request.channel,
             "language": language,
             "status": "open",
+            "language_fixed": request.language is not None,
+            "company_languages": _languages(company),
+            "verified": verified,
             "step": "intent",
             "booking_data": {},
             "unrecognised": 0,
@@ -144,19 +158,33 @@ class Conversations:
         text_in: str | None,
         quick_reply_id: str | None,
     ) -> TurnResult:
+        rejection: AppError | None = None
         async with self._deps.database.tenant(company_id) as conn:
-            session = await _open_session(conn, session_id)
+            company = await company_settings.get_settings(conn)
+            session = await _session(conn, session_id, lock=True)
+            if _is_idle(session, company, self._now):
+                await close_session(conn, session, "expired", self._now, self._deps.waitlist)
+                rejection = _closed()  # the expiry is committed (A6)
+            elif session["status"] != "open":
+                raise _closed()
             services = await _services(conn)
-            tz = (await company_settings.get_settings(conn))["time_zone"]
+        if rejection is not None:
+            raise rejection
         current = cast(State, (await self._graph.aget_state(_config(session))).values)
         _check_quick_reply(current, quick_reply_id)
-        state = await self._run(
-            session, turn_input(inbound=text_in, quick_reply=quick_reply_id, services=services)
+        values = turn_input(
+            inbound=text_in,
+            quick_reply=quick_reply_id,
+            services=services,
+            company_languages=_languages(company),
         )
+        if session["turns"] + 1 >= company["max_turns_per_session"]:
+            values |= {"event": "max_turns", "handoff_reason": "max_turns"}
+        state = await self._run(session, values)
         transcript = [("client", _transcribed(current, text_in, quick_reply_id))]
         transcript += [("assistant", t) for t in state["texts"]]
         session = await self._finish(company_id, session_id, state, transcript, turned=True)
-        return TurnResult(session, state, list(state["texts"]), tz)
+        return TurnResult(session, state, list(state["texts"]), company["time_zone"])
 
     async def _run(self, session: dict[str, Any], values: dict[str, Any]) -> State:
         result = await self._graph.ainvoke(
@@ -185,7 +213,20 @@ class Conversations:
                     )
                 )
             status = state.get("status") or "open"
-            values: dict[str, Any] = {"status": status, "last_activity_at": now}
+            language = state.get("language")
+            values: dict[str, Any] = {
+                "status": status,
+                "last_activity_at": now,
+                "language": language,
+            }
+            await conn.execute(
+                update(Client)
+                .where(
+                    Client.id == uuid.UUID(state["client_id"]),
+                    Client.language.is_distinct_from(language),
+                )
+                .values(language=language, updated_at=now)
+            )
             if turned:
                 values["turns"] = Session.turns + 1
             if status in FINAL:
@@ -214,19 +255,17 @@ class Conversations:
             session = await _session(conn, session_id, lock=True)
             if session["status"] != "open":
                 return session
-            return await close_session(conn, session, "closed", self._now, self._deps)
+            return await close_session(conn, session, "closed", self._now, self._deps.waitlist)
 
 
 async def close_session(
-    conn: AsyncConnection, session: dict[str, Any], status: str, now: datetime, deps: Deps
+    conn: AsyncConnection,
+    session: dict[str, Any],
+    status: str,
+    now: datetime,
+    waitlist: CapacityFreedHook,
 ) -> dict[str, Any]:
-    holds = await conn.execute(
-        select(Appointment.id).where(
-            Appointment.session_id == session["id"], Appointment.status == "held"
-        )
-    )
-    for hold_id in holds.scalars().all():
-        await booking.release_hold(conn, hold_id, now, deps.waitlist)
+    await booking.release_session_holds(conn, session["id"], now, waitlist)
     result = await conn.execute(
         update(Session)
         .where(Session.id == session["id"])
@@ -248,11 +287,51 @@ async def _session(
     return dict(row)
 
 
-async def _open_session(conn: AsyncConnection, session_id: uuid.UUID) -> dict[str, Any]:
-    session = await _session(conn, session_id, lock=True)
-    if session["status"] != "open":
-        raise AppError(409, "session_closed", "the session is closed")
-    return session
+async def _token_verifies(
+    conn: AsyncConnection, token: str | None, client_id: uuid.UUID, now: datetime
+) -> bool:
+    """BR-07: a client token must belong to the session's client (else 401)."""
+    if token is None:
+        return False
+    if await client_for_token(conn, token, now) != client_id:
+        raise AppError(401, "unauthorized", "the X-Client-Token is not valid for this client")
+    return True
+
+
+def _languages(company: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "default": company["default_language"],
+        "supported": list(company["supported_languages"]),
+        "pivot": list(company["pivot_languages"]),
+    }
+
+
+def _closed() -> AppError:
+    return AppError(409, "session_closed", "the session is closed")
+
+
+def _is_idle(session: dict[str, Any], company: dict[str, Any], now: datetime) -> bool:
+    idle = timedelta(minutes=company["session_idle_minutes"])
+    last: datetime = session["last_activity_at"]
+    return session["status"] == "open" and last + idle <= now
+
+
+async def claim_idle(conn: AsyncConnection, now: datetime) -> dict[str, Any] | None:
+    """A6 job: one open session idle for its company's `session_idle_minutes`, locked,
+    skipping rows other workers hold."""
+    idle_since = literal(now, TIMESTAMP(timezone=True)) - Company.session_idle_minutes * timedelta(
+        minutes=1
+    )
+    query = (
+        select(Session)
+        .join(Company, Company.id == Session.company_id)
+        .where(Session.status == "open", Session.last_activity_at <= idle_since)
+        .order_by(Session.last_activity_at, Session.id)
+        .limit(1)
+        .with_for_update(of=Session, skip_locked=True)
+    )
+    row = (await conn.execute(query)).mappings().one_or_none()
+    return None if row is None else dict(row)
 
 
 async def _services(conn: AsyncConnection) -> list[dict[str, str]]:

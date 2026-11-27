@@ -38,7 +38,7 @@ uv run appointments worker           # job worker (DATABASE_URL as app_jobs); --
 docker compose --profile worker up -d --build worker   # the worker as a local container
 uv run pytest                        # all tests (testcontainers starts its own Postgres)
 uv run pytest -m "not slow"          # fast loop
-uv run pytest -m eval                # opt-in: real model evaluations, never in CI
+uv run pytest -m eval                # opt-in: real model evaluations (EVAL_MODELS), never in CI
 uv run pytest --cov=src --cov-report=term-missing
 uv run ruff check . && uv run ruff format --check .
 uv run mypy src                      # strict (CI: uv run mypy src tests alembic scripts)
@@ -51,7 +51,7 @@ docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse
 
 Key environment variables: `DATABASE_URL`, `OIDC_PLATFORM_ISSUER`, `OIDC_CUSTOMERS_ISSUER`, `OIDC_AUDIENCE` (`appointments-api`),
 `OIDC_ALLOWED_ALGS` (`RS256,ES256`), `OIDC_PLATFORM_CLIENTS` (`platform-console,appointments-cli`), `OIDC_CUSTOMERS_CLIENTS` (`admin-console,appointments-cli`), `KEYCLOAK_ADMIN_URL`, `KEYCLOAK_ADMIN_CLIENT_ID`, `KEYCLOAK_ADMIN_CLIENT_SECRET`,
-`PLATFORM_DATABASE_URL` (`app_platform` connection; unset → `DATABASE_URL`, local only), `API_KEY_RATE_LIMIT_PER_MINUTE` (`600`), `PUBLISHABLE_KEY_RATE_LIMIT_PER_MINUTE` (`60`), `WEBHOOK_SECRET_ENCRYPTION_KEY` (base64 of 32 bytes, from SOPS), `APP_ENV` (`local`), `LOG_LEVEL` (`INFO`), `SHUTDOWN_DRAIN_SECONDS` (`10`, `/ready` answers 503 this long after SIGTERM), `PUBLIC_BASE_URL` (`http://localhost:8000`, links in messages and the URL Twilio signs), `WORKER_POLL_SECONDS` (`5`), `WORKER_METRICS_PORT` (`9100`, `0` = off), `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM`, `TWILIO_SMS_FROM`, `BREVO_API_KEY`, `EMAIL_FROM`, `BREVO_WEBHOOK_TOKEN` (all empty = provider not configured), model provider credentials read by LangChain: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` (`openai_compatible`), `AWS_REGION` (`bedrock`), `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` (`vertex`).
+`PLATFORM_DATABASE_URL` (`app_platform` connection; unset → `DATABASE_URL`, local only), `API_KEY_RATE_LIMIT_PER_MINUTE` (`600`), `PUBLISHABLE_KEY_RATE_LIMIT_PER_MINUTE` (`60`), `WEBHOOK_SECRET_ENCRYPTION_KEY` (base64 of 32 bytes, from SOPS), `APP_ENV` (`local`), `LOG_LEVEL` (`INFO`), `SHUTDOWN_DRAIN_SECONDS` (`10`, `/ready` answers 503 this long after SIGTERM), `PUBLIC_BASE_URL` (`http://localhost:8000`, links in messages and the URL Twilio signs), `WORKER_POLL_SECONDS` (`5`), `WORKER_METRICS_PORT` (`9100`, `0` = off), `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM`, `TWILIO_SMS_FROM`, `BREVO_API_KEY`, `EMAIL_FROM`, `BREVO_WEBHOOK_TOKEN` (all empty = provider not configured), model provider credentials read by LangChain: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` (`openai_compatible`), `AWS_REGION` (`bedrock`), `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` (`vertex`), `EVAL_MODELS` (`-m eval` only: `provider:model[@base_url]`, comma separated).
 
 When you add a command or an environment variable, add it here and to `README.md`.
 

@@ -11,11 +11,13 @@ from typing import cast
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from appointments.conversation.redaction import RedactingModels
 from appointments.conversation.state import State
 from appointments.db.database import Database
 from appointments.db.tenancy import Actor, Channel
 from appointments.ports.chat_model import ChatModelFactory
 from appointments.ports.clock import Clock
+from appointments.ports.language import LanguageDetector
 from appointments.ports.random import RandomSource
 from appointments.ports.waitlist import CapacityFreedHook
 from appointments.services.notices import Notices
@@ -29,6 +31,13 @@ class Deps:
     notices: Notices
     waitlist: CapacityFreedHook
     models: ChatModelFactory
+    detector: LanguageDetector
+
+    def models_for(self, state: State) -> ChatModelFactory:
+        """The models with the session's sensitive values and codes masked (T-P8-14)."""
+        data = state.get("booking_data") or {}
+        secrets = [str(data[k]) for k in state.get("sensitive_keys", []) if data.get(k)]
+        return RedactingModels(self.models, secrets)
 
     def tenant(self, state: State) -> AbstractAsyncContextManager[AsyncConnection]:
         """A transaction in the session's company, acting as its client (audit actor)."""

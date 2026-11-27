@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from appointments.api.availability import Fee, Slot
+from appointments.api.client_access import ClientTokenHeader
 from appointments.api.dependencies import TenantContext, tenant
 from appointments.api.holds import ClientIn
 from appointments.api.idempotency import IdempotencyKey, run_once
@@ -151,10 +152,13 @@ async def start_session(
     request: Request,
     ctx: Conversation,
     idempotency_key: IdempotencyKey = None,
+    x_client_token: ClientTokenHeader = None,
 ) -> JSONResponse:
     """Flow A 1-2: greets with the company name and the most booked services; a
     `first_message` is answered in the same turn. A blocked client → 422
-    `client_restricted` with the company's instructions (BR-15)."""
+    `client_restricted` with the company's instructions (BR-15). With the client's
+    `X-Client-Token` the client counts as verified and is shown an existing appointment of
+    the service (A7); a token of another client → 401."""
     start = StartRequest(
         channel=payload.channel,
         contact=payload.client.contact,
@@ -163,6 +167,7 @@ async def start_session(
         first_message=payload.first_message,
         consents=tuple(payload.consents),
         preferred_channel=payload.preferred_channel,
+        client_token=x_client_token,
     )
 
     async def run() -> dict[str, Any]:

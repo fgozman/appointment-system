@@ -20,6 +20,7 @@ from appointments.services import (
     deadlines,
     notifications,
     reminders,
+    sessions,
     waitlist,
     webhooks,
 )
@@ -122,10 +123,22 @@ async def queue_daily_agenda(conn: AsyncConnection, deps: WorkerDeps) -> bool:
     return True
 
 
+async def expire_idle_session(conn: AsyncConnection, deps: WorkerDeps) -> bool:
+    """Flow A6: an idle session expires and releases its holds."""
+    now = deps.clock.now()
+    session = await sessions.claim_idle(conn, now)
+    if session is None:
+        return False
+    await apply_tenant_context(conn, session["company_id"])
+    await sessions.close_session(conn, session, "expired", now, deps.waitlist)
+    return True
+
+
 # Jobs that queue notifications run before the notification job: one pass sends them.
 # Offer timeouts run before hold expiry: they extend a waitlist hold for the next round.
 JOBS: tuple[tuple[str, Job], ...] = (
     ("waitlist_offers", time_out_offer),
+    ("sessions", expire_idle_session),
     ("holds", expire_hold),
     ("deadlines", apply_deadline),
     ("reminders", send_reminder),

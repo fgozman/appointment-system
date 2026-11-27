@@ -1,0 +1,100 @@
+{"language": "ro", "text": "Aș vrea o programare la cardiologie mâine după-amiază", "expected": {"intent": "book", "part_of_day": "afternoon"}}
+{"language": "ro", "text": "Vreau la ORL vineri dimineața", "expected": {"intent": "book", "part_of_day": "morning"}}
+{"language": "ro", "text": "Bună, pot face o programare la urologie săptămâna viitoare?", "expected": {"intent": "book"}}
+{"language": "ro", "text": "O masă pentru 4 persoane diseară", "expected": {"intent": "book", "part_of_day": "evening"}}
+{"language": "ro", "text": "Rezervare masă sâmbătă seara pentru doi", "expected": {"intent": "book", "part_of_day": "evening"}}
+{"language": "ro", "text": "Am nevoie de o cameră dublă de joi până duminică", "expected": {"intent": "book"}}
+{"language": "ro", "text": "Vreau să depun o cerere de carte funciară luni dimineață", "expected": {"intent": "book", "part_of_day": "morning"}}
+{"language": "ro", "text": "Când pot veni să plătesc impozitul? Aș vrea marți", "expected": {"intent": "book"}}
+{"language": "ro", "text": "Programare cardiologie, cât mai repede", "expected": {"intent": "book"}}
+{"language": "ro", "text": "Doresc consultație ORL pe 12 martie după-amiaza", "expected": {"intent": "book", "part_of_day": "afternoon"}}
+{"language": "ro", "text": "Aveți loc mâine dimineață la cardiolog?", "expected": {"intent": "book", "part_of_day": "morning"}}
+{"language": "ro", "text": "Vreau să mă programez la dr. Popescu", "expected": {"intent": "book"}}
+{"language": "ro", "text": "Pot rezerva o masă pentru 6 persoane vineri?", "expected": {"intent": "book"}}
+{"language": "ro", "text": "Aș dori o cameră pentru două nopți de la 20 aprilie", "expected": {"intent": "book"}}
+{"language": "ro", "text": "Programați-mă la urologie, vă rog, poimâine seara", "expected": {"intent": "book", "part_of_day": "evening"}}
+{"language": "ro", "text": "Vreau să anulez programarea de mâine", "expected": {"intent": "cancel"}}
+{"language": "ro", "text": "Anulați vă rog rezervarea APT-7K3Q9M", "expected": {"intent": "cancel"}}
+{"language": "ro", "text": "Nu mai pot ajunge, vreau să renunț la programare", "expected": {"intent": "cancel"}}
+{"language": "ro", "text": "Renunț la masa rezervată pentru sâmbătă", "expected": {"intent": "cancel"}}
+{"language": "ro", "text": "Vă rog să ștergeți programarea mea de la ORL", "expected": {"intent": "cancel"}}
+{"language": "ro", "text": "Doresc anularea rezervării camerei", "expected": {"intent": "cancel"}}
+{"language": "ro", "text": "Anulez consultația de cardiologie", "expected": {"intent": "cancel"}}
+{"language": "ro", "text": "Nu vin joi, anulați", "expected": {"intent": "cancel"}}
+{"language": "ro", "text": "Pot muta programarea de mâine pe vineri?", "expected": {"intent": "reschedule"}}
+{"language": "ro", "text": "Vreau să reprogramez consultația APT-4RT6WZ", "expected": {"intent": "reschedule"}}
+{"language": "ro", "text": "Se poate schimba ora programării? Aș prefera după-amiaza", "expected": {"intent": "reschedule", "part_of_day": "afternoon"}}
+{"language": "ro", "text": "Mutați-mi vă rog rezervarea pe altă zi", "expected": {"intent": "reschedule"}}
+{"language": "ro", "text": "Aș vrea să schimb data la carte funciară", "expected": {"intent": "reschedule"}}
+{"language": "ro", "text": "Pot veni mai târziu decât am programat?", "expected": {"intent": "reschedule"}}
+{"language": "ro", "text": "Reprogramare pentru săptămâna viitoare, vă rog", "expected": {"intent": "reschedule"}}
+{"language": "ro", "text": "Unde vă aflați?", "expected": {"intent": "question"}}
+{"language": "ro", "text": "Aveți parcare?", "expected": {"intent": "question"}}
+{"language": "ro", "text": "Cât costă o consultație la cardiologie?", "expected": {"intent": "question"}}
+{"language": "ro", "text": "Acceptați plata cu cardul?", "expected": {"intent": "question"}}
+{"language": "ro", "text": "Care este programul de lucru sâmbăta?", "expected": {"intent": "question"}}
+{"language": "ro", "text": "Ce acte trebuie să aduc pentru carte funciară?", "expected": {"intent": "question"}}
+{"language": "ro", "text": "Lucrați cu casa de asigurări?", "expected": {"intent": "question"}}
+{"language": "ro", "text": "Micul dejun este inclus în prețul camerei?", "expected": {"intent": "question"}}
+{"language": "ro", "text": "Aveți meniu vegetarian?", "expected": {"intent": "question"}}
+{"language": "ro", "text": "Trebuie să vin cu trimitere de la medicul de familie?", "expected": {"intent": "question"}}
+{"language": "ro", "text": "Confirm", "expected": {"intent": "reminder_reply"}}
+{"language": "ro", "text": "Da, confirm prezența la programare", "expected": {"intent": "reminder_reply"}}
+{"language": "ro", "text": "Bună ziua", "expected": {"intent": "other"}}
+{"language": "ro", "text": "Mulțumesc frumos!", "expected": {"intent": "other"}}
+{"language": "ro", "text": "asdfgh", "expected": {"intent": "other"}}
+{"language": "ro", "text": "Ce vreme e azi?", "expected": {"intent": "other"}}
+{"language": "ro", "text": "Vreau să vorbesc cu cineva", "expected": {"intent": "other"}}
+{"language": "ro", "text": "Sunt nemulțumit de felul în care am fost tratat", "expected": {"intent": "other"}}
+{"language": "ro", "text": "ok", "expected": {"intent": "other"}}
+{"language": "ro", "text": "Cine a câștigat meciul aseară?", "expected": {"intent": "other"}}
+{"language": "en", "text": "I'd like a cardiology appointment tomorrow afternoon", "expected": {"intent": "book", "part_of_day": "afternoon"}}
+{"language": "en", "text": "Can I see the ENT doctor on Friday morning?", "expected": {"intent": "book", "part_of_day": "morning"}}
+{"language": "en", "text": "Book me in for urology next week please", "expected": {"intent": "book"}}
+{"language": "en", "text": "Table for four tonight", "expected": {"intent": "book", "part_of_day": "evening"}}
+{"language": "en", "text": "A table for two on Saturday evening, please", "expected": {"intent": "book", "part_of_day": "evening"}}
+{"language": "en", "text": "I need a double room from Thursday to Sunday", "expected": {"intent": "book"}}
+{"language": "en", "text": "I want to file a land registry request on Monday morning", "expected": {"intent": "book", "part_of_day": "morning"}}
+{"language": "en", "text": "When can I come to pay my property tax? Tuesday would suit me", "expected": {"intent": "book"}}
+{"language": "en", "text": "Cardiology appointment as soon as possible", "expected": {"intent": "book"}}
+{"language": "en", "text": "ENT consultation on 12 March in the afternoon", "expected": {"intent": "book", "part_of_day": "afternoon"}}
+{"language": "en", "text": "Do you have anything tomorrow morning with the cardiologist?", "expected": {"intent": "book", "part_of_day": "morning"}}
+{"language": "en", "text": "I'd like to book with Dr. Popescu", "expected": {"intent": "book"}}
+{"language": "en", "text": "Could I reserve a table for six on Friday?", "expected": {"intent": "book"}}
+{"language": "en", "text": "A room for two nights from 20 April", "expected": {"intent": "book"}}
+{"language": "en", "text": "Please book urology for the day after tomorrow in the evening", "expected": {"intent": "book", "part_of_day": "evening"}}
+{"language": "en", "text": "I want to cancel tomorrow's appointment", "expected": {"intent": "cancel"}}
+{"language": "en", "text": "Please cancel booking APT-7K3Q9M", "expected": {"intent": "cancel"}}
+{"language": "en", "text": "I can't make it any more, please cancel my appointment", "expected": {"intent": "cancel"}}
+{"language": "en", "text": "Cancel the table we booked for Saturday", "expected": {"intent": "cancel"}}
+{"language": "en", "text": "Please delete my ENT appointment", "expected": {"intent": "cancel"}}
+{"language": "en", "text": "I'd like to cancel the room reservation", "expected": {"intent": "cancel"}}
+{"language": "en", "text": "Cancelling my cardiology consultation", "expected": {"intent": "cancel"}}
+{"language": "en", "text": "Not coming on Thursday, cancel it", "expected": {"intent": "cancel"}}
+{"language": "en", "text": "Can I move tomorrow's appointment to Friday?", "expected": {"intent": "reschedule"}}
+{"language": "en", "text": "I want to reschedule consultation APT-4RT6WZ", "expected": {"intent": "reschedule"}}
+{"language": "en", "text": "Could we change the time of my appointment? Afternoon would be better", "expected": {"intent": "reschedule", "part_of_day": "afternoon"}}
+{"language": "en", "text": "Please move my booking to another day", "expected": {"intent": "reschedule"}}
+{"language": "en", "text": "I'd like to change the date of my land registry appointment", "expected": {"intent": "reschedule"}}
+{"language": "en", "text": "Can I come later than my booked time?", "expected": {"intent": "reschedule"}}
+{"language": "en", "text": "Reschedule to next week please", "expected": {"intent": "reschedule"}}
+{"language": "en", "text": "Where are you located?", "expected": {"intent": "question"}}
+{"language": "en", "text": "Is there parking?", "expected": {"intent": "question"}}
+{"language": "en", "text": "How much is a cardiology consultation?", "expected": {"intent": "question"}}
+{"language": "en", "text": "Do you accept card payments?", "expected": {"intent": "question"}}
+{"language": "en", "text": "What are your opening hours on Saturday?", "expected": {"intent": "question"}}
+{"language": "en", "text": "Which documents do I need for the land registry?", "expected": {"intent": "question"}}
+{"language": "en", "text": "Do you work with the national health insurance?", "expected": {"intent": "question"}}
+{"language": "en", "text": "Is breakfast included in the room price?", "expected": {"intent": "question"}}
+{"language": "en", "text": "Do you have a vegetarian menu?", "expected": {"intent": "question"}}
+{"language": "en", "text": "Do I need a referral from my GP?", "expected": {"intent": "question"}}
+{"language": "en", "text": "Confirm", "expected": {"intent": "reminder_reply"}}
+{"language": "en", "text": "Yes, I confirm I'll be there", "expected": {"intent": "reminder_reply"}}
+{"language": "en", "text": "Hello", "expected": {"intent": "other"}}
+{"language": "en", "text": "Thanks a lot!", "expected": {"intent": "other"}}
+{"language": "en", "text": "asdfgh", "expected": {"intent": "other"}}
+{"language": "en", "text": "What's the weather like today?", "expected": {"intent": "other"}}
+{"language": "en", "text": "I want to talk to a person", "expected": {"intent": "other"}}
+{"language": "en", "text": "I am unhappy with how I was treated", "expected": {"intent": "other"}}
+{"language": "en", "text": "ok", "expected": {"intent": "other"}}
+{"language": "en", "text": "Who won the match last night?", "expected": {"intent": "other"}}

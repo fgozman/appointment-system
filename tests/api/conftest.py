@@ -10,6 +10,7 @@ import httpx
 import pytest
 import respx
 from fastapi.testclient import TestClient
+from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from appointments.adapters.http_webhooks import HttpWebhookSender
@@ -36,6 +37,7 @@ from tests.fakes.chat_model import FakeChatModelFactory
 from tests.fakes.clock import FakeClock
 from tests.fakes.email import FakeEmail
 from tests.fakes.identity_provider import FakeIdentityProvider
+from tests.fakes.language import FakeLanguageDetector
 from tests.fakes.messaging import FakeMessaging
 from tests.fakes.random import FakeRandomSource
 from tests.fakes.waitlist import RecordingWaitlist
@@ -171,6 +173,8 @@ def app_overrides(
         email=email,
         waitlist=waitlist,
         chat_models=chat_models,
+        language_detector=FakeLanguageDetector(),
+        checkpointer=InMemorySaver(),  # T-P8-16 covers the Postgres checkpointer
     )
 
 

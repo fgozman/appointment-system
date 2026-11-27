@@ -28,6 +28,7 @@ async def create_item(
     now: datetime,
     client_id: uuid.UUID | None = None,
     appointment_id: uuid.UUID | None = None,
+    session_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     result = await conn.execute(
         insert(InboxItem)
@@ -36,6 +37,7 @@ async def create_item(
             kind=kind,
             client_id=client_id,
             appointment_id=appointment_id,
+            session_id=session_id,
             summary=summary,
             created_at=now,
         )

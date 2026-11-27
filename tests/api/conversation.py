@@ -9,10 +9,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+import pytest
 
 from tests.api.booking import PHONE, Desk
 from tests.api.conftest import bearer
 from tests.fakes.chat_model import FakeChatModelFactory
+
+CARDIO = "Consultație cardiologie"
 
 
 def understood(**values: Any) -> dict[str, Any]:
@@ -33,9 +36,12 @@ class Chat:
     def headers(self) -> dict[str, str]:
         return bearer(self.key)
 
-    async def start(self, expect: int = 201, **body: Any) -> dict[str, Any]:
+    async def start(
+        self, expect: int = 201, client_token: str | None = None, **body: Any
+    ) -> dict[str, Any]:
         payload = {"channel": "chat", "client": {"phone": PHONE, "name": "Ana Pop"}, **body}
-        response = await self.api.post("/v1/sessions", json=payload, headers=self.headers)
+        headers = self.headers | ({"X-Client-Token": client_token} if client_token else {})
+        response = await self.api.post("/v1/sessions", json=payload, headers=headers)
         assert response.status_code == expect, response.text
         turn: dict[str, Any] = response.json()
         if expect == 201:
@@ -69,3 +75,10 @@ def text_of(turn: dict[str, Any]) -> str:
 
 def reply_ids(turn: dict[str, Any]) -> list[str]:
     return [q["id"] for q in turn["quick_replies"]]
+
+
+@pytest.fixture
+async def chat(api: httpx.AsyncClient, desk: Desk, chat_models: FakeChatModelFactory) -> Chat:
+    await desk.set_service(name=CARDIO)
+    key = await desk.tenant.api_key(("conversation",))
+    return Chat(api, desk, chat_models, key)

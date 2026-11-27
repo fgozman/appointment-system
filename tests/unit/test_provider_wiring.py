@@ -63,3 +63,14 @@ async def test_T_P8_01_the_api_builds_models_from_the_registry() -> None:
         assert isinstance(services.chat_models, RegistryChatModelFactory)
     finally:
         await engine.dispose()
+
+
+def test_T_P8_16_the_api_checkpoints_in_postgres() -> None:
+    from fastapi.testclient import TestClient
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+    from appointments.main import create_app
+
+    app = create_app(Settings(database_url=DB))
+    with TestClient(app):
+        assert isinstance(app.state.services.conversations.checkpointer, AsyncPostgresSaver)

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from appointments.adapters.chat_models import RegistryChatModelFactory
 from appointments.adapters.http_jwks import HttpJwksSource
 from appointments.adapters.keycloak_admin import KeycloakAdmin
+from appointments.adapters.lingua_detector import LinguaLanguageDetector
 from appointments.adapters.providers import build_email, build_messaging
 from appointments.adapters.system_clock import SystemClock
 from appointments.adapters.system_random import SystemRandomSource
@@ -27,6 +28,7 @@ from appointments.ports.chat_model import ChatModelFactory
 from appointments.ports.clock import Clock
 from appointments.ports.email import EmailPort
 from appointments.ports.identity_provider import IdentityProviderPort
+from appointments.ports.language import LanguageDetector
 from appointments.ports.messaging import MessagingPort
 from appointments.ports.random import RandomSource
 from appointments.ports.waitlist import CapacityFreedHook
@@ -47,6 +49,7 @@ class AppOverrides:
     waitlist: CapacityFreedHook | None = None
     chat_models: ChatModelFactory | None = None
     checkpointer: BaseCheckpointSaver[Any] | None = None
+    language_detector: LanguageDetector | None = None
 
 
 @dataclass(frozen=True)
@@ -99,7 +102,9 @@ def build_services(
     messaging = overrides.messaging or build_messaging(settings, http, clock)
     waitlist = overrides.waitlist or Waitlist(clock, random, notices)
     chat_models = overrides.chat_models or RegistryChatModelFactory(ModelRegistry(database, clock))
-    deps = Deps(database, clock, random, notices, waitlist, chat_models)
+    detector = overrides.language_detector or LinguaLanguageDetector()
+    deps = Deps(database, clock, random, notices, waitlist, chat_models, detector)
+    # The app passes the Postgres checkpointer (`main.create_app`); in memory otherwise.
     graph = build_graph(overrides.checkpointer or InMemorySaver())
     return Services(
         clock=clock,

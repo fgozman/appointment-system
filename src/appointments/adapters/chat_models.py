@@ -9,6 +9,7 @@ Building a model never calls the network.
 import logging
 import os
 import uuid
+from dataclasses import dataclass
 from typing import Any, cast
 
 from langchain_core.language_models import BaseChatModel
@@ -70,12 +71,28 @@ def _build(spec: ModelSpec, name: str, timeout: float | None, common: dict[str, 
     raise ValueError(f"unknown provider {spec.provider}")
 
 
+@dataclass
+class Usage:
+    """Tokens reported by the provider (evaluations, Phase 9 traces)."""
+
+    calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+    def add(self, raw: Any) -> None:
+        self.calls += 1
+        reported = getattr(raw, "usage_metadata", None) or {}
+        self.input_tokens += int(reported.get("input_tokens", 0))
+        self.output_tokens += int(reported.get("output_tokens", 0))
+
+
 class LangChainChatModel:
     """Structured output from the first model that answers; the rest are fallbacks for
     provider errors (not for invalid output, which the caller handles)."""
 
     def __init__(self, models: list[BaseChatModel]) -> None:
         self.models = models
+        self.usage = Usage()
 
     async def structured[T: BaseModel](self, schema: type[T], system: str, user: str) -> T:
         messages = [SystemMessage(system), HumanMessage(user)]
@@ -87,7 +104,9 @@ class LangChainChatModel:
             except Exception:  # provider error: try the fallback
                 log.warning("model call failed", extra={"model": getattr(model, "model", "")})
                 continue
-            return _parsed(schema, cast(dict[str, Any], result))
+            answer = cast(dict[str, Any], result)
+            self.usage.add(answer.get("raw"))
+            return _parsed(schema, answer)
         raise ModelUnavailableError("no model answered")
 
 

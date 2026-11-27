@@ -1,10 +1,12 @@
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import replace
 from typing import Any
 
 import httpx
 from fastapi import FastAPI
 
+from appointments.adapters.checkpointer import postgres_checkpointer
 from appointments.api import (
     api_keys,
     appointments,
@@ -63,14 +65,22 @@ def create_app(
             else None
         )
         http = httpx.AsyncClient()
+        given = overrides or AppOverrides()
+        checkpoints = AsyncExitStack()
+        if given.checkpointer is None:
+            saver = await checkpoints.enter_async_context(
+                postgres_checkpointer(settings.database_url)
+            )
+            given = replace(given, checkpointer=saver)
         app.state.services = build_services(
-            settings, app.state.engine, http, overrides or AppOverrides(), platform_engine
+            settings, app.state.engine, http, given, platform_engine
         )
         restore_sigterm = install_sigterm_drain(app.state.drain, settings.shutdown_drain_seconds)
         try:
             yield
         finally:
             restore_sigterm()
+            await checkpoints.aclose()
             await http.aclose()
             if platform_engine is not None:
                 await platform_engine.dispose()

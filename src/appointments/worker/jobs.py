@@ -7,12 +7,21 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from appointments.crypto import SecretBox
 from appointments.db.tenancy import apply_tenant_context
 from appointments.ports.clock import Clock
 from appointments.ports.email import EmailPort
 from appointments.ports.messaging import MessagingPort
 from appointments.ports.waitlist import CapacityFreedHook
-from appointments.services import notifications, reminders
+from appointments.ports.webhooks import WebhookSender
+from appointments.services import (
+    booking,
+    daily_agenda,
+    deadlines,
+    notifications,
+    reminders,
+    webhooks,
+)
 from appointments.services.notices import Notices
 
 
@@ -23,6 +32,8 @@ class WorkerDeps:
     email: EmailPort
     notices: Notices
     waitlist: CapacityFreedHook
+    webhooks: WebhookSender | None = None
+    secret_box: SecretBox | None = None  # None: webhook deliveries wait
 
 
 Job = Callable[[AsyncConnection, WorkerDeps], Awaitable[bool]]
@@ -48,8 +59,54 @@ async def send_notification(conn: AsyncConnection, deps: WorkerDeps) -> bool:
     return True
 
 
-# Reminders queue notifications, so they run first: one pass sends both.
+async def expire_hold(conn: AsyncConnection, deps: WorkerDeps) -> bool:
+    now = deps.clock.now()
+    hold = await booking.claim_expired_hold(conn, now)
+    if hold is None:
+        return False
+    await apply_tenant_context(conn, hold["company_id"])
+    await booking.expire_hold(conn, hold, now, deps.waitlist)
+    return True
+
+
+async def apply_deadline(conn: AsyncConnection, deps: WorkerDeps) -> bool:
+    now = deps.clock.now()
+    due = await deadlines.claim_due(conn, now)
+    if due is None:
+        return False
+    await apply_tenant_context(conn, due["company_id"])
+    await deadlines.apply(conn, due, now, deps.waitlist, deps.notices)
+    return True
+
+
+async def deliver_webhook(conn: AsyncConnection, deps: WorkerDeps) -> bool:
+    if deps.webhooks is None or deps.secret_box is None:
+        return False
+    now = deps.clock.now()
+    row = await webhooks.claim_due(conn, now)
+    if row is None:
+        return False
+    await apply_tenant_context(conn, row["company_id"])
+    await webhooks.deliver(conn, row, now, deps.webhooks, deps.secret_box)
+    return True
+
+
+async def queue_daily_agenda(conn: AsyncConnection, deps: WorkerDeps) -> bool:
+    now = deps.clock.now()
+    company_id = await daily_agenda.claim_due(conn, now)
+    if company_id is None:
+        return False
+    await apply_tenant_context(conn, company_id)
+    await daily_agenda.send(conn, company_id, now)
+    return True
+
+
+# Jobs that queue notifications run before the notification job: one pass sends them.
 JOBS: tuple[tuple[str, Job], ...] = (
+    ("holds", expire_hold),
+    ("deadlines", apply_deadline),
     ("reminders", send_reminder),
+    ("daily_agenda", queue_daily_agenda),
     ("notifications", send_notification),
+    ("webhooks", deliver_webhook),
 )

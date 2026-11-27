@@ -47,6 +47,17 @@ class Settings(IdentityProviderSettings):
     public_base_url: str = "http://localhost:8000"
     # Seconds the worker sleeps when no job has due rows.
     worker_poll_seconds: float = Field(default=5.0, gt=0)
+    # The worker's plain-text /metrics (healthcheck, DEPLOYMENT.md 3.2); 0 turns it off.
+    worker_metrics_port: int = Field(default=9100, ge=0, le=65535)
+
+    # Twilio (WhatsApp, SMS) and Brevo (email); empty means not configured (DEPLOYMENT 6.1).
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_whatsapp_from: str = ""
+    twilio_sms_from: str = ""
+    brevo_api_key: str = ""
+    brevo_webhook_token: str = ""
+    email_from: str = ""
 
     oidc_audience: str = "appointments-api"
     oidc_allowed_algs: str = "RS256,ES256"

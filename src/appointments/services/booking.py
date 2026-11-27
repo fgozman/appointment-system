@@ -5,13 +5,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from appointments.db.errors import EXCLUSION_VIOLATION, sqlstate
-from appointments.db.models import Appointment, Client, InboxItem, Reminder
+from appointments.db.models import Appointment, Client, Reminder
 from appointments.db.repositories.appointments import insert_appointment
 from appointments.domain import booking as rules
 from appointments.domain.appointment_states import InvalidTransitionError, transition
@@ -20,7 +20,7 @@ from appointments.domain.notifications import Route
 from appointments.errors import AppError, CommittedRejection, not_found
 from appointments.ports.random import RandomSource
 from appointments.ports.waitlist import CapacityFreedHook
-from appointments.services import clients, notifications, reminders
+from appointments.services import clients, inbox, notifications, reminders, webhooks
 from appointments.services.availability import Context, find_slots, service_context
 from appointments.services.notices import Notices
 
@@ -160,6 +160,7 @@ async def commit(
         conn, row["company_id"], row["client_id"], request.consents, "api", now
     )
     await _after_booking(conn, row, ctx, "booking_confirmed", now, notices)
+    await webhooks.emit_appointment(conn, "appointment.booked", row, now)
     return Booked(row, ctx)
 
 
@@ -314,6 +315,7 @@ async def confirm(
     changes = {"status": _transition(row["status"], "confirmed"), "confirmed_at": now}
     confirmed = await _changed(conn, row, changes, now)
     await reminders.skip_pending(conn, appointment_id)
+    await webhooks.emit_appointment(conn, "appointment.confirmed", confirmed.appointment, now)
     return confirmed
 
 
@@ -366,6 +368,7 @@ async def cancel(
         await notices.reply(conn, "cancelled_by_client", updated, reply_route, now)
     elif client_id is not None:
         await notices.notify(conn, "cancelled_by_client", updated, now)
+    await webhooks.emit_appointment(conn, "appointment.cancelled", updated, now)
     return Booked(updated, ctx)
 
 
@@ -375,15 +378,14 @@ async def _check_cutoff(
     cutoff = ctx.policy.cancellation_cutoff_minutes
     if rules.before_cutoff(row["period"].lower, now, cutoff):
         return
-    await conn.execute(
-        insert(InboxItem).values(
-            company_id=row["company_id"],
-            kind="past_cutoff",
-            client_id=row["client_id"],
-            appointment_id=row["id"],
-            summary=f"Client tried to {action} {row['reference_code']} after the cutoff",
-            created_at=now,
-        )
+    await inbox.create_item(
+        conn,
+        row["company_id"],
+        "past_cutoff",
+        f"Client tried to {action} {row['reference_code']} after the cutoff",
+        now,
+        client_id=row["client_id"],
+        appointment_id=row["id"],
     )
     raise CommittedRejection(
         422, "past_cutoff", f"too late to {action} online; the company has been told"
@@ -435,6 +437,7 @@ async def reschedule(
     new = await _update(conn, hold, changes | {"rescheduled_from_id": old["id"]}, now)
     await _released(conn, cancelled, waitlist)
     await _after_booking(conn, new, ctx, "rescheduled", now, notices)
+    await webhooks.emit_appointment(conn, "appointment.rescheduled", new, now)
     return Booked(new, ctx)
 
 
@@ -447,5 +450,46 @@ async def release_hold(
         raise not_found()
     if hold["status"] == "expired":
         return
+    released = await _update(conn, hold, {"status": _transition(hold["status"], "expired")}, now)
+    await waitlist.capacity_freed(conn, released)
+
+
+async def auto_cancel(
+    conn: AsyncConnection,
+    appointment_id: uuid.UUID,
+    now: datetime,
+    waitlist: CapacityFreedHook,
+    notices: Notices,
+) -> Booked:
+    """BR-10 `auto_cancel`: cancelled (`auto_deadline`), released, the client told."""
+    row = await _owned(conn, appointment_id, None, None)
+    changes = {
+        "status": _transition(row["status"], "cancelled"),
+        "cancelled_at": now,
+        "cancel_reason": "auto_deadline",
+    }
+    updated = await _update(conn, row, changes, now)
+    await _released(conn, updated, waitlist)
+    await notices.notify(conn, "auto_cancelled", updated, now)
+    await webhooks.emit_appointment(conn, "appointment.auto_cancelled", updated, now)
+    return Booked(updated, await service_context(conn, row["service_id"], require_active=False))
+
+
+async def claim_expired_hold(conn: AsyncConnection, now: datetime) -> dict[str, Any] | None:
+    """BR-04 job: one hold past its expiry, locked, skipping rows other workers hold."""
+    query = (
+        select(Appointment)
+        .where(Appointment.status == "held", Appointment.hold_expires_at <= now)
+        .order_by(Appointment.hold_expires_at, Appointment.id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    )
+    row = (await conn.execute(query)).mappings().one_or_none()
+    return None if row is None else dict(row)
+
+
+async def expire_hold(
+    conn: AsyncConnection, hold: dict[str, Any], now: datetime, waitlist: CapacityFreedHook
+) -> None:
     released = await _update(conn, hold, {"status": _transition(hold["status"], "expired")}, now)
     await waitlist.capacity_freed(conn, released)

@@ -14,6 +14,7 @@ from appointments.api import (
     faq,
     health,
     holds,
+    inbound,
     locations,
     me,
     message_templates,
@@ -104,6 +105,7 @@ def create_app(
         holds,
         appointments,
         client_verifications,
+        inbound,
     ):
         app.include_router(module.router)
     return app

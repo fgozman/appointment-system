@@ -28,6 +28,8 @@ from appointments.services import clients, notifications
 CODE_TTL = timedelta(minutes=10)
 TOKEN_TTL = timedelta(minutes=60)
 MAX_ATTEMPTS = 5
+CODES_PER_WINDOW = 3  # per phone or email (SPEC 10.1 rate limits), counted per API process
+CODE_REQUEST_WINDOW = timedelta(minutes=10)
 TOKEN_PREFIX = "ctk_"  # noqa: S105 - a public prefix, not a secret
 TOKEN_SECRET_LENGTH = 43  # base62, ~256 bits
 

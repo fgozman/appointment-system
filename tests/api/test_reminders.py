@@ -289,7 +289,10 @@ async def test_T_P5_09_cancel_reply_after_cutoff_tells_client_and_staff(
     outcome = await reply(database, desk, reminded, clock, waitlist, chat_models, "2", None, "sms")
     assert (outcome.choice, outcome.result) == ("cancel", "past_cutoff")
     assert (await desk.row(reminded["id"])).status == "booked"
-    kinds = await desk.conn.scalars(text("SELECT kind FROM inbox_items"))
+    # (the 07:30 confirmation deadline has also flagged it `unconfirmed`, T-P5-13)
+    kinds = await desk.conn.scalars(
+        text("SELECT kind FROM inbox_items WHERE kind <> 'unconfirmed'")
+    )
     assert list(kinds) == ["past_cutoff"]
     await worker.run_once()
     assert "too late" in messaging.sent[-1].text

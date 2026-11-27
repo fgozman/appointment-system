@@ -7,10 +7,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from appointments.adapters.http_jwks import HttpJwksSource
 from appointments.adapters.keycloak_admin import KeycloakAdmin
+from appointments.adapters.providers import build_email, build_messaging
 from appointments.adapters.system_clock import SystemClock
 from appointments.adapters.system_random import SystemRandomSource
-from appointments.adapters.unconfigured import UnconfiguredEmail, UnconfiguredMessaging
 from appointments.auth.resolver import CredentialResolver, KeyRateLimits
+from appointments.auth.throttle import FixedWindowRateLimiter
 from appointments.auth.tokens import AccessTokenValidator, RealmConfig
 from appointments.config import Settings, realm_of
 from appointments.crypto import SecretBox
@@ -22,6 +23,7 @@ from appointments.ports.identity_provider import IdentityProviderPort
 from appointments.ports.messaging import MessagingPort
 from appointments.ports.random import RandomSource
 from appointments.ports.waitlist import CapacityFreedHook, NoWaitlist
+from appointments.services.client_verification import CODE_REQUEST_WINDOW
 from appointments.services.notices import Notices
 
 
@@ -49,6 +51,7 @@ class Services:
     waitlist: CapacityFreedHook
     notices: Notices
     chat_models: ChatModelFactory
+    otp_limiter: FixedWindowRateLimiter
     secret_box: SecretBox | None = None  # None: webhook endpoints cannot be created
 
 
@@ -103,11 +106,12 @@ def build_services(
             customers_realm=realm_of(settings.oidc_customers_issuer),
             clock=clock,
         ),
-        messaging=overrides.messaging or UnconfiguredMessaging(),
-        email=overrides.email or UnconfiguredEmail(),
+        messaging=overrides.messaging or build_messaging(settings, http, clock),
+        email=overrides.email or build_email(settings, http),
         waitlist=overrides.waitlist or NoWaitlist(),
         notices=Notices(settings.public_base_url),
         chat_models=overrides.chat_models or UnconfiguredChatModels(),
+        otp_limiter=FixedWindowRateLimiter(clock, CODE_REQUEST_WINDOW),
         secret_box=(
             SecretBox.from_base64(settings.webhook_secret_encryption_key)
             if settings.webhook_secret_encryption_key

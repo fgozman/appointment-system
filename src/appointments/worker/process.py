@@ -3,47 +3,72 @@ connection) and runs it until SIGTERM or SIGINT."""
 
 import asyncio
 import signal
+from dataclasses import dataclass
 
+import httpx
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from appointments.adapters.http_webhooks import HttpWebhookSender
+from appointments.adapters.providers import build_email, build_messaging
 from appointments.adapters.system_clock import SystemClock
-from appointments.adapters.unconfigured import UnconfiguredEmail, UnconfiguredMessaging
 from appointments.config import Settings
+from appointments.crypto import SecretBox
 from appointments.db.session import create_engine
 from appointments.observability.logging import configure_logging
 from appointments.ports.waitlist import NoWaitlist
 from appointments.services.notices import Notices
 from appointments.worker.jobs import WorkerDeps
+from appointments.worker.metrics import MetricsServer
 from appointments.worker.runner import EngineJobsDatabase, Worker
 
 
-def build(settings: Settings) -> tuple[Worker, AsyncEngine]:
-    """Connects lazily; the Twilio and Brevo adapters replace the unconfigured ones once
-    configured (Phase 5, session 2)."""
+@dataclass
+class Built:
+    worker: Worker
+    engine: AsyncEngine
+    http: httpx.AsyncClient
+
+    async def aclose(self) -> None:
+        await self.http.aclose()
+        await self.engine.dispose()
+
+
+def build(settings: Settings) -> Built:
+    """Connects lazily. Without `WEBHOOK_SECRET_ENCRYPTION_KEY` webhook deliveries wait."""
     engine = create_engine(settings.database_url)
+    http = httpx.AsyncClient()
+    clock = SystemClock()
+    key = settings.webhook_secret_encryption_key
     deps = WorkerDeps(
-        clock=SystemClock(),
-        messaging=UnconfiguredMessaging(),
-        email=UnconfiguredEmail(),
+        clock=clock,
+        messaging=build_messaging(settings, http, clock),
+        email=build_email(settings, http),
         notices=Notices(settings.public_base_url),
         waitlist=NoWaitlist(),
+        webhooks=HttpWebhookSender(http),
+        secret_box=SecretBox.from_base64(key) if key else None,
     )
-    return Worker(EngineJobsDatabase(engine), deps), engine
+    return Built(Worker(EngineJobsDatabase(engine), deps), engine, http)
 
 
 async def run(settings: Settings, once: bool) -> None:
     configure_logging(settings.log_level)
-    worker, engine = build(settings)
+    built = build(settings)
+    worker = built.worker
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(signum, stop.set)
+    metrics = MetricsServer(worker, port=settings.worker_metrics_port)
+    if settings.worker_metrics_port and not once:
+        await metrics.start()
     try:
         if once:
             await worker.run_once()
         else:
             await worker.run_forever(settings.worker_poll_seconds, stop)
     finally:
+        await metrics.stop()
         for signum in (signal.SIGTERM, signal.SIGINT):
             loop.remove_signal_handler(signum)
-        await engine.dispose()
+        await built.aclose()

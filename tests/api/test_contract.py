@@ -148,6 +148,17 @@ async def test_T_P2_17_every_admin_response_matches_the_openapi_schema(
     await call("GET", "/v1/webhook-endpoints")
     await call("PATCH", f"/v1/webhook-endpoints/{endpoint['id']}", {"active": True})
     await call("GET", "/v1/webhook-deliveries")
+    from sqlalchemy import text
+
+    dead = await db_connection.scalar(
+        text(
+            "INSERT INTO webhook_deliveries (company_id, endpoint_id, event_id, event_type, "
+            "payload, status, attempts) VALUES (:c, :e, gen_random_uuid(), "
+            "'appointment.booked', '{}', 'dead', 8) RETURNING id"
+        ),
+        {"c": tenant_a.company_id, "e": endpoint["id"]},
+    )
+    await call("POST", f"/v1/webhook-deliveries/{dead}/retry")
     await call(
         "PUT",
         "/v1/model-registry/write_reply",

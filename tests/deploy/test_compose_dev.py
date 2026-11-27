@@ -72,3 +72,23 @@ def test_T_D_06_dev_compose_has_a_one_shot_keycloak_config_cli(path: str) -> Non
     assert config["environment"]["KEYCLOAK_URL"] == "http://keycloak:8080"
     assert {v["target"]: v["source"] for v in config["volumes"]}["/config"] == str(REALM_DIR)
     assert "ports" not in config
+
+
+@pytest.mark.parametrize("path", ["docker-compose.yml", "deploy/compose/compose.dev.yml"])
+def test_P5_dev_compose_has_a_worker_container(path: str) -> None:
+    """DEPLOYMENT.md 19.2 Phase 5: the worker runs from the app image (`appointments
+    worker`), healthy through its /metrics, publishing no ports (DEPLOYMENT.md 4)."""
+    services = _config(ROOT / path, "worker")["services"]
+    worker = services["worker"]
+    assert worker["profiles"] == ["worker"]  # the API and worker run on the host by default
+    assert worker["build"]["dockerfile"].endswith("deploy/docker/app.Dockerfile")
+    assert worker["command"] == ["appointments", "worker"]
+    assert worker["depends_on"]["postgres"]["condition"] == "service_healthy"
+    assert "ports" not in worker
+    assert worker["restart"] == "unless-stopped"
+    assert "9100/metrics" in " ".join(worker["healthcheck"]["test"])
+    env = worker["environment"]
+    assert env["DATABASE_URL"].startswith("postgresql+asyncpg://")
+    assert env["WORKER_METRICS_PORT"] == "9100"
+    assert worker["read_only"] is True
+    assert "worker" not in _config(ROOT / path)["services"]

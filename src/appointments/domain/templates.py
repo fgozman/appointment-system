@@ -28,6 +28,7 @@ TemplateKey = Literal[
     "daily_agenda",
     "past_cutoff",
     "reschedule_requested",
+    "which_appointment",
 ]
 Channel = Literal["whatsapp", "sms", "email"]
 TEMPLATE_KEYS: tuple[str, ...] = get_args(TemplateKey)
@@ -52,6 +53,7 @@ KEY_PLACEHOLDERS: Mapping[str, frozenset[str]] = {
     "verification_code": frozenset({"code", "code_minutes"}),
     "staff_alert": frozenset({"alert_kind", "summary", "client_contact"}),
     "daily_agenda": frozenset({"agenda"}),
+    "which_appointment": frozenset({"appointments"}),
 }
 # Placeholders that would reveal a sensitive service (a specialty) on SMS or a lock screen.
 SENSITIVE_PLACEHOLDERS = frozenset({"service", "resource"})
@@ -147,6 +149,7 @@ _SUBJECTS = {
     "daily_agenda": "{{company}}: tomorrow's agenda",
     "past_cutoff": "{{company}}: {{reference_code}}",
     "reschedule_requested": "{{company}}: reschedule {{reference_code}}",
+    "which_appointment": "{{company}}: which appointment?",
 }
 _BODIES = {
     "booking_confirmed": (
@@ -181,6 +184,10 @@ _BODIES = {
     ),
     "reschedule_requested": (
         "{{company}}: choose a new time for {{reference_code}}: {{reschedule_link}}"
+    ),
+    "which_appointment": (
+        "{{company}}: you have several appointments: {{appointments}}. Reply 1 (confirm), "
+        "2 (cancel) or 3 (reschedule) followed by the reference code."
     ),
 }
 _SMS_OPTIONS = " Reply 1 to confirm, 2 to cancel, 3 to reschedule."

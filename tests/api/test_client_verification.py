@@ -239,3 +239,22 @@ async def test_T_P5_01_code_rendered_from_the_company_template(
     assert sent_code(mail.body)
     rows = await desk.conn.execute(text("SELECT count(*) FROM notifications"))
     assert rows.scalar() == 0  # codes are not kept in the notification log
+
+
+@pytest.mark.parametrize("known", [True, False])
+async def test_BR07_codes_are_rate_limited_per_phone(
+    api: httpx.AsyncClient, desk: Desk, clock: FakeClock, known: bool
+) -> None:
+    """3 codes per contact per 10-minute window, the same for unknown clients (no leak)."""
+    if known:
+        await factories.create_client(desk.conn, desk.tenant.company_id, phone_e164=PHONE)
+    for _ in range(3):
+        assert (await request_code(api, desk)).status_code == 201
+    limited = await request_code(api, desk)
+    assert limited.status_code == 429
+    assert limited.json()["code"] == "rate_limited"
+    assert 0 < int(limited.headers["Retry-After"]) <= 600
+    other = await request_code(api, desk, phone="+40722222222")
+    assert other.status_code == 201  # another phone has its own window
+    clock.advance(timedelta(minutes=10))
+    assert (await request_code(api, desk)).status_code == 201

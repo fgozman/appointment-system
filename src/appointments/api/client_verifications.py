@@ -14,6 +14,7 @@ from appointments.api.idempotency import IdempotencyKey, create_once
 from appointments.api.transactions import in_transaction
 from appointments.domain.clients import ClientContact
 from appointments.domain.policies import E164, Email
+from appointments.errors import AppError
 from appointments.services import client_verification as verification
 
 router = APIRouter(prefix="/v1", tags=["booking"])
@@ -71,7 +72,20 @@ async def create_verification(
     ctx: Booking,
     idempotency_key: IdempotencyKey = None,
 ) -> JSONResponse:
-    """Sends a 6-digit code valid 10 minutes to a known client on the requested channel."""
+    """Sends a 6-digit code valid 10 minutes to a known client on the requested channel.
+    At most 3 requests per phone (or email) per 10-minute window, known or not → 429
+    `rate_limited` with `Retry-After`."""
+    contact = payload.contact.phone_e164 or payload.contact.email or ""
+    retry_after = ctx.services.otp_limiter.hit(
+        f"{ctx.company_id}:{contact}", verification.CODES_PER_WINDOW
+    )
+    if retry_after is not None:
+        raise AppError(
+            429,
+            "rate_limited",
+            "too many codes requested for this contact",
+            headers={"Retry-After": str(retry_after)},
+        )
     requested: list[verification.CodeRequested] = []
 
     async def create(conn: AsyncConnection) -> dict[str, Any]:

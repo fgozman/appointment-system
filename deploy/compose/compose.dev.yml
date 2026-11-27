@@ -72,6 +72,39 @@ services:
       - ../keycloak:/config:ro
     restart: "no"
 
+  worker:
+    # Phase 5 (DEPLOYMENT.md 19.2): the job worker from the app image. Opt-in, since the API
+    # usually runs on the host:  docker compose --profile worker up -d --build worker
+    # Locally the roles are NOLOGIN, so it connects as the owner; deployed workers connect
+    # as app_jobs (DEPLOYMENT.md 7.2). No ports are published; /metrics stays inside.
+    build:
+      context: ../..
+      dockerfile: deploy/docker/app.Dockerfile
+    profiles: ["worker"]
+    command: ["appointments", "worker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://appointments:appointments@postgres:5432/appointments
+      APP_ENV: local
+      PUBLIC_BASE_URL: http://localhost:8000
+      WORKER_METRICS_PORT: "9100"
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/metrics', timeout=4)"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
 volumes:
   postgres-data:
   keycloak-data:

@@ -757,6 +757,12 @@ class Notification(Base):
             "send_after",
             postgresql_where=text("status = 'queued'::notification_status"),
         ),
+        Index(
+            "notifications_reminder_recipient",
+            "recipient",
+            "created_at",
+            postgresql_where=text("template_key = 'reminder'::text"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = _id()
@@ -770,6 +776,7 @@ class Notification(Base):
     fallback: Mapped[list[Any]] = mapped_column(server_default=text("'[]'"))
     sensitive: Mapped[bool] = _flag(False)
     send_after: Mapped[datetime] = mapped_column(server_default=NOW)
+    unclear_replies: Mapped[int] = mapped_column(server_default=text("0"))  # migration 0009
     channel: Mapped[str] = _enum_col(Channel)
     language: Mapped[str | None]
     recipient: Mapped[str]

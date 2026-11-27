@@ -15,7 +15,7 @@ from appointments.api.pagination import Cursor, Limit, Page, decode_cursor
 from appointments.db.models import WebhookDelivery as DeliveryRow
 from appointments.db.models import WebhookEndpoint as EndpointRow
 from appointments.domain.policies import unique
-from appointments.services import crud
+from appointments.services import crud, webhooks
 
 router = APIRouter(prefix="/v1", tags=["admin"])
 
@@ -144,7 +144,7 @@ async def list_deliveries(
     limit: Limit = 50,
     cursor: Cursor = None,
 ) -> Any:
-    """Delivery log including dead letters (manual retry arrives with Phase 5)."""
+    """Delivery log including dead letters."""
     after = decode_cursor(cursor, (datetime, UUID))
     filters = []
     if status is not None:
@@ -154,3 +154,11 @@ async def list_deliveries(
     async with ctx.transaction() as conn:
         rows = await crud.page(conn, DeliveryRow, ("created_at", "id"), limit + 1, after, *filters)
     return paged(rows, limit, lambda r: (r["created_at"].isoformat(), r["id"]))
+
+
+@router.post("/webhook-deliveries/{delivery_id}/retry", response_model=Delivery)
+async def retry_delivery(delivery_id: UUID, ctx: Admin) -> Any:
+    """Requeue a `dead` or `retrying` delivery now with fresh attempts (same event id);
+    other statuses → 409 `invalid_transition`."""
+    async with ctx.transaction() as conn:
+        return await webhooks.retry(conn, delivery_id, ctx.clock.now())

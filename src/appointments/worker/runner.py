@@ -42,6 +42,8 @@ class Worker:
         self._deps = deps
         self._jobs = jobs
         self._batch = batch
+        self.totals: dict[str, int] = {}  # rows handled per job since start (/metrics)
+        self.failures: dict[str, int] = {}
 
     @property
     def deps(self) -> WorkerDeps:
@@ -59,9 +61,17 @@ class Worker:
                             break
                 except Exception:
                     log.exception("job failed", extra={"job": name})
+                    self.record_failure(name)
                     break
                 counts[name] += 1
+            self.record(name, counts[name])
         return counts
+
+    def record(self, job: str, rows: int) -> None:
+        self.totals[job] = self.totals.get(job, 0) + rows
+
+    def record_failure(self, job: str) -> None:
+        self.failures[job] = self.failures.get(job, 0) + 1
 
     async def run_forever(self, poll_seconds: float, stop: asyncio.Event) -> None:
         while not stop.is_set():

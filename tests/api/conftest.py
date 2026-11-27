@@ -1,6 +1,7 @@
 import base64
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -11,8 +12,10 @@ import respx
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from appointments.adapters.http_webhooks import HttpWebhookSender
 from appointments.config import Settings
 from appointments.container import AppOverrides
+from appointments.crypto import SecretBox
 from appointments.domain.api_keys import ApiKeyKind, generate_api_key
 from appointments.main import create_app
 from appointments.services.notices import Notices
@@ -58,6 +61,9 @@ def client(settings: Settings) -> Iterator[TestClient]:
 
 NOW = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
 WEBHOOK_KEY = base64.b64encode(bytes(range(32))).decode()  # test-only, deterministic
+TWILIO_TOKEN = "test-twilio-auth-token"
+BREVO_TOKEN = "test-brevo-webhook-token"
+PUBLIC_BASE_URL = "https://api.example.eu"
 
 
 def bearer(credential: str) -> dict[str, str]:
@@ -91,9 +97,15 @@ def tokens(clock: FakeClock) -> TokenFactory:
 
 
 @pytest.fixture
-def jwks(tokens: TokenFactory) -> Iterator[JwksServer]:
+def http_mock() -> Iterator[respx.MockRouter]:
+    """Every outgoing httpx request of the test goes here (JWKS, webhooks, providers)."""
     with respx.mock(assert_all_called=False) as router:
-        yield JwksServer(router, [tokens.key])
+        yield router
+
+
+@pytest.fixture
+def jwks(tokens: TokenFactory, http_mock: respx.MockRouter) -> JwksServer:
+    return JwksServer(http_mock, [tokens.key])
 
 
 @pytest.fixture
@@ -110,6 +122,8 @@ def auth_settings() -> Settings:
         oidc_customers_issuer=CUSTOMERS_ISSUER,
         webhook_secret_encryption_key=WEBHOOK_KEY,
         public_base_url=PUBLIC_BASE_URL,
+        twilio_auth_token=TWILIO_TOKEN,
+        brevo_webhook_token=BREVO_TOKEN,
     )
 
 
@@ -139,18 +153,16 @@ def chat_models() -> FakeChatModelFactory:
 
 
 @pytest.fixture
-async def api(
-    auth_settings: Settings,
+def app_overrides(
     clock: FakeClock,
     database: SharedConnectionDatabase,
-    jwks: JwksServer,
     idp: FakeIdentityProvider,
     messaging: FakeMessaging,
     email: FakeEmail,
     waitlist: RecordingWaitlist,
     chat_models: FakeChatModelFactory,
-) -> AsyncIterator[httpx.AsyncClient]:
-    overrides = AppOverrides(
+) -> AppOverrides:
+    return AppOverrides(
         clock=clock,
         random=FakeRandomSource(seed=11),
         database=database,
@@ -160,7 +172,11 @@ async def api(
         waitlist=waitlist,
         chat_models=chat_models,
     )
-    app = create_app(auth_settings, overrides=overrides)
+
+
+@asynccontextmanager
+async def _api(settings: Settings, overrides: AppOverrides) -> AsyncIterator[httpx.AsyncClient]:
+    app = create_app(settings, overrides=overrides)
     contract = OpenApiContract(app.openapi())
     async with running(app) as client:
         client.event_hooks["response"].append(contract.hook())  # every response, T-P2-17
@@ -168,20 +184,46 @@ async def api(
         yield client
 
 
-PUBLIC_BASE_URL = "https://api.example.eu"
+@pytest.fixture
+async def api(
+    auth_settings: Settings, app_overrides: AppOverrides, jwks: JwksServer
+) -> AsyncIterator[httpx.AsyncClient]:
+    async with _api(auth_settings, app_overrides) as client:
+        yield client
 
 
 @pytest.fixture
-def worker(
+async def api_without_provider_secrets(
+    auth_settings: Settings, app_overrides: AppOverrides, jwks: JwksServer
+) -> AsyncIterator[httpx.AsyncClient]:
+    """No Twilio auth token or Brevo webhook token configured."""
+    settings = auth_settings.model_copy(update={"twilio_auth_token": "", "brevo_webhook_token": ""})
+    async with _api(settings, app_overrides) as client:
+        yield client
+
+
+@pytest.fixture
+async def worker(
     database: SharedConnectionDatabase,
     clock: FakeClock,
     messaging: FakeMessaging,
     email: FakeEmail,
     waitlist: RecordingWaitlist,
-) -> Worker:
-    """The worker on the test's connection, as `app_jobs`, with the API's fakes."""
-    deps = WorkerDeps(clock, messaging, email, Notices(PUBLIC_BASE_URL), waitlist)
-    return Worker(database, deps)
+    http_mock: respx.MockRouter,
+) -> AsyncIterator[Worker]:
+    """The worker on the test's connection, as `app_jobs`, with the API's fakes; its
+    webhook calls go to `http_mock`."""
+    async with httpx.AsyncClient() as http:
+        deps = WorkerDeps(
+            clock,
+            messaging,
+            email,
+            Notices(PUBLIC_BASE_URL),
+            waitlist,
+            HttpWebhookSender(http),
+            SecretBox.from_base64(WEBHOOK_KEY),
+        )
+        yield Worker(database, deps)
 
 
 @dataclass

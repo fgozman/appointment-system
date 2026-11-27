@@ -116,7 +116,7 @@ VM baseline: app VMs 4 vCPU / 8 GB each; ops VM 4 vCPU / 16 GB; staging one VM 4
 ### 3.3 Staging and local
 
 - `compose.staging.yml`: every component of 3.2 on one VM, PostgreSQL as a container with a daily dump, Caddy as reverse proxy with automatic TLS for `api.staging.<domain>` and `auth.staging.<domain>`.
-- `compose.dev.yml`: `postgres`, `keycloak` (`start-dev --import-realm`, embedded dev database in the `keycloak-data` volume, `127.0.0.1:8080`), a one-shot `keycloak-config` service (profile `config`, `adorsys/keycloak-config-cli` pinned, cache off so drift is reverted), optional `langfuse` stack and `mailpit` for emails. The API runs on the host with `uvicorn --reload`.
+- `compose.dev.yml`: `postgres`, `keycloak` (`start-dev --import-realm`, embedded dev database in the `keycloak-data` volume, `127.0.0.1:8080`), a one-shot `keycloak-config` service (profile `config`, `adorsys/keycloak-config-cli` pinned, cache off so drift is reverted), a `worker` service (profile `worker`, built from `app.Dockerfile`, `appointments worker`, healthcheck on its `/metrics`, no published ports; locally it connects as the database owner because the roles are `NOLOGIN`), optional `langfuse` stack and `mailpit` for emails. The API runs on the host with `uvicorn --reload`.
 
 ### 3.4 Kubernetes variant (when needed)
 
@@ -195,7 +195,8 @@ Every third-party image is pinned to an exact version and digest in compose file
 | `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | private URL on ops-vm | Yes (secret key) |
 | `LOG_LEVEL` | `INFO` | No |
 | `SHUTDOWN_DRAIN_SECONDS` | `10` (drain period after `SIGTERM`, section 10) | No |
-| `PUBLIC_BASE_URL` | `https://api.<domain>` (links in messages) | No |
+| `PUBLIC_BASE_URL` | `https://api.<domain>` (links in messages; also the URL Twilio signs callbacks for) | No |
+| `WORKER_POLL_SECONDS`, `WORKER_METRICS_PORT` | `5`, `9100` (worker only) | No |
 
 The app refuses to start in `production` if: `MODEL_PROVIDER` is the direct Anthropic API, any required variable is missing, or `OIDC_*` issuers are not HTTPS.
 

@@ -55,9 +55,13 @@ docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse
 | `WEBHOOK_SECRET_ENCRYPTION_KEY` | — | Base64 of 32 random bytes (`openssl rand -base64 32`); encrypts webhook signing secrets. Without it webhook endpoints cannot be created |
 | `PUBLIC_BASE_URL` | `http://localhost:8000` | Public API URL used for links in client messages (`{{cancel_link}}`, `{{reschedule_link}}`) |
 | `WORKER_POLL_SECONDS` | `5` | How long the worker sleeps when no job has due rows |
+| `WORKER_METRICS_PORT` | `9100` | Worker's plain-text `/metrics` (container healthcheck); `0` turns it off |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM`, `TWILIO_SMS_FROM` | — | WhatsApp and SMS through Twilio once all four are set; the auth token also verifies `/v1/inbound/twilio/*` |
+| `BREVO_API_KEY`, `EMAIL_FROM` | — | Email through Brevo once both are set |
+| `BREVO_WEBHOOK_TOKEN` | — | Bearer token Brevo sends to `/v1/inbound/brevo/events` |
 
 Signing keys are fetched from `<issuer>/protocol/openid-connect/certs` and cached for 10 minutes.
-Further variables (Twilio, Brevo, models, Langfuse) arrive with later phases; see DEPLOYMENT.md 6.1.
+Further variables (models, Langfuse) arrive with later phases; see DEPLOYMENT.md 6.1.
 Until the Twilio and Brevo adapters are configured, every send fails and is logged without details.
 
 ## Operations endpoints
@@ -92,9 +96,21 @@ uv run appointments worker          # polls due reminders and queued notificatio
 uv run appointments worker --once   # one pass over every job, then exit
 ```
 
-`DATABASE_URL` must connect as `app_jobs` (BYPASSRLS); jobs claim rows with
+```bash
+docker compose --profile worker up -d --build worker   # the worker as a container (local stack)
+```
+
+Jobs per pass: expired holds, confirmation deadlines, reminders, daily agenda (18:00 company
+time), notifications, webhook deliveries. `DATABASE_URL` must connect as `app_jobs` (BYPASSRLS); jobs claim rows with
 `FOR UPDATE SKIP LOCKED`, so several workers can run at once. Notifications are queued in the
 transaction that causes them (an outbox) and sent by the worker with the fallback of SPEC 9.
+
+## Provider callbacks
+
+`POST /v1/inbound/twilio/messages` and `/v1/inbound/twilio/status` (verified by
+`X-Twilio-Signature` over `PUBLIC_BASE_URL` + path) and `POST /v1/inbound/brevo/events`
+(`Authorization: Bearer $BREVO_WEBHOOK_TOKEN`) answer 204, or 403 when the proof is wrong
+or the secret unset. Point Twilio's messaging webhook and Brevo's transactional webhook there.
 
 ## Database
 

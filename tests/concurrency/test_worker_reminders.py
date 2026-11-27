@@ -110,4 +110,4 @@ async def test_T_P5_07_two_workers_send_each_due_reminder_exactly_once(
 
     # a later pass finds nothing left to do
     again = await worker().run_once()
-    assert again == {"reminders": 0, "notifications": 0}
+    assert set(again.values()) == {0}

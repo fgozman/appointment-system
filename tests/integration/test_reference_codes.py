@@ -1,18 +1,19 @@
-"""T-P1-12: reference codes are unique per company and regenerated on collision."""
+"""T-P1-12: reference codes are unique per company and regenerated on collision
+(`insert_appointment`, the insert every booking path uses)."""
 
-from collections.abc import AsyncIterator
+import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection
 
-from appointments.db.models import Appointment
 from appointments.db.repositories.appointments import (
-    AppointmentRepository,
     ReferenceCodesExhaustedError,
+    insert_appointment,
 )
 from tests.fakes.random import FakeRandomSource
 from tests.integration import factories
@@ -35,56 +36,52 @@ class ScriptedRandom(FakeRandomSource):
         return value
 
 
-@pytest.fixture
-async def session(db_connection: AsyncConnection) -> AsyncIterator[AsyncSession]:
-    async with AsyncSession(
-        bind=db_connection, join_transaction_mode="create_savepoint", expire_on_commit=False
-    ) as session:
-        yield session
-
-
-def _appointment(t: Tenant, hour: int) -> Appointment:
+def _appointment(t: Tenant, hour: int, **values: Any) -> dict[str, Any]:
     start = T10 + timedelta(hours=hour)
-    return Appointment(
-        company_id=t.company_id,
-        service_id=t.service_id,
-        resource_id=t.resource_id,
-        client_id=t.client_id,
-        period=Range(start, start + timedelta(minutes=30), bounds="[)"),
-        status="booked",
-        created_via="api",
+    return {
+        "company_id": t.company_id,
+        "service_id": t.service_id,
+        "resource_id": t.resource_id,
+        "client_id": t.client_id,
+        "period": Range(start, start + timedelta(minutes=30), bounds="[)"),
+        "status": "booked",
+        "created_via": "api",
+        **values,
+    }
+
+
+async def _codes(conn: AsyncConnection, company_id: uuid.UUID) -> list[str]:
+    query = text("SELECT reference_code FROM appointments WHERE company_id = :c")
+    return sorted(await conn.scalars(query, {"c": company_id}))
+
+
+async def test_T_P1_12_insert_assigns_valid_code(
+    db_connection: AsyncConnection, tenant: Tenant
+) -> None:
+    row = await insert_appointment(db_connection, _appointment(tenant, 0), FakeRandomSource(5))
+    assert row["reference_code"].startswith("APT-")
+    assert await _codes(db_connection, tenant.company_id) == [row["reference_code"]]
+
+
+async def test_T_P1_12_code_regenerated_on_collision(
+    db_connection: AsyncConnection, tenant: Tenant
+) -> None:
+    first = await insert_appointment(
+        db_connection, _appointment(tenant, 0), ScriptedRandom("AAAAAA")
     )
+    assert first["reference_code"] == "APT-AAAAAA"
 
+    random = ScriptedRandom("AAAAAA", "AAAAAA", "BBBBBB")
+    second = await insert_appointment(db_connection, _appointment(tenant, 1), random)
 
-async def test_T_P1_12_repository_assigns_valid_code(session: AsyncSession, tenant: Tenant) -> None:
-    repo = AppointmentRepository(session, FakeRandomSource(seed=5))
-    appointment = await repo.add(_appointment(tenant, 0))
-    stored = await session.scalar(
-        select(Appointment.reference_code).where(Appointment.id == appointment.id)
-    )
-    assert stored == appointment.reference_code
-    assert stored is not None
-    assert stored.startswith("APT-")
-
-
-async def test_T_P1_12_code_regenerated_on_collision(session: AsyncSession, tenant: Tenant) -> None:
-    first = await AppointmentRepository(session, ScriptedRandom("AAAAAA")).add(
-        _appointment(tenant, 0)
-    )
-    assert first.reference_code == "APT-AAAAAA"
-
-    repo = AppointmentRepository(session, ScriptedRandom("AAAAAA", "AAAAAA", "BBBBBB"))
-    second = await repo.add(_appointment(tenant, 1))
-
-    assert second.reference_code == "APT-BBBBBB"
-    codes = (await session.scalars(select(Appointment.reference_code))).all()
-    assert sorted(codes) == ["APT-AAAAAA", "APT-BBBBBB"]
+    assert second["reference_code"] == "APT-BBBBBB"
+    assert await _codes(db_connection, tenant.company_id) == ["APT-AAAAAA", "APT-BBBBBB"]
 
 
 async def test_T_P1_12_same_code_allowed_in_another_company(
-    session: AsyncSession, db_connection: AsyncConnection, tenant: Tenant
+    db_connection: AsyncConnection, tenant: Tenant
 ) -> None:
-    await AppointmentRepository(session, ScriptedRandom("CCCCCC")).add(_appointment(tenant, 0))
+    await insert_appointment(db_connection, _appointment(tenant, 0), ScriptedRandom("CCCCCC"))
     other_company = await factories.create_company(db_connection)
     other = Tenant(
         company_id=other_company,
@@ -92,40 +89,52 @@ async def test_T_P1_12_same_code_allowed_in_another_company(
         resource_id=await factories.create_resource(db_connection, other_company),
         client_id=await factories.create_client(db_connection, other_company),
     )
-    added = await AppointmentRepository(session, ScriptedRandom("CCCCCC")).add(
-        _appointment(other, 0)
+    added = await insert_appointment(
+        db_connection, _appointment(other, 0), ScriptedRandom("CCCCCC")
     )
-    assert added.reference_code == "APT-CCCCCC"
+    assert added["reference_code"] == "APT-CCCCCC"
 
 
-async def test_T_P1_12_gives_up_after_max_attempts(session: AsyncSession, tenant: Tenant) -> None:
-    await AppointmentRepository(session, ScriptedRandom("DDDDDD")).add(_appointment(tenant, 0))
-    repo = AppointmentRepository(session, ScriptedRandom(*["DDDDDD"] * 3), max_code_attempts=3)
+async def test_T_P1_12_gives_up_after_max_attempts(
+    db_connection: AsyncConnection, tenant: Tenant
+) -> None:
+    await insert_appointment(db_connection, _appointment(tenant, 0), ScriptedRandom("DDDDDD"))
+    random = ScriptedRandom(*["DDDDDD"] * 3)
     with pytest.raises(ReferenceCodesExhaustedError):
-        await repo.add(_appointment(tenant, 1))
+        await insert_appointment(
+            db_connection, _appointment(tenant, 1), random, max_code_attempts=3
+        )
 
 
 async def test_T_P1_12_other_integrity_errors_are_not_retried(
-    session: AsyncSession, tenant: Tenant
+    db_connection: AsyncConnection, tenant: Tenant
 ) -> None:
-    await AppointmentRepository(session, FakeRandomSource(seed=1)).add(_appointment(tenant, 0))
-    # Same slot on a capacity-1 resource: exclusion violation, raised immediately.
-    repo = AppointmentRepository(session, ScriptedRandom("EEEEEE"))
+    await insert_appointment(db_connection, _appointment(tenant, 0), FakeRandomSource(1))
+    # Same slot on a capacity-1 resource: exclusion violation, raised immediately, and the
+    # transaction stays usable (savepoint).
     with pytest.raises(DBAPIError) as caught:
-        await repo.add(_appointment(tenant, 0))
+        await insert_appointment(db_connection, _appointment(tenant, 0), ScriptedRandom("EEEEEE"))
     assert factories.sqlstate(caught.value) == "23P01"
+    assert len(await _codes(db_connection, tenant.company_id)) == 1
 
 
-async def test_T_P1_06_repository_expire_holds_uses_injected_now(
-    session: AsyncSession, tenant: Tenant
+async def test_T_P1_06_expire_holds_uses_injected_now(
+    db_connection: AsyncConnection, tenant: Tenant
 ) -> None:
-    hold = _appointment(tenant, 0)
-    hold.status = "held"
-    hold.hold_purpose = "client"
-    hold.hold_expires_at = T10
-    repo = AppointmentRepository(session, FakeRandomSource(seed=2))
-    await repo.add(hold)
-    assert await repo.expire_holds(tenant.resource_id, now=T10 - timedelta(seconds=1)) == 0
-    assert await repo.expire_holds(tenant.resource_id, now=T10) == 1
-    await session.refresh(hold)
-    assert hold.status == "expired"
+    hold = await insert_appointment(
+        db_connection,
+        _appointment(tenant, 0, status="held", hold_purpose="client", hold_expires_at=T10),
+        FakeRandomSource(2),
+    )
+
+    async def expire(now: datetime) -> int:
+        released = await db_connection.scalar(select(func.expire_holds(tenant.resource_id, now)))
+        assert isinstance(released, int)
+        return released
+
+    assert await expire(T10 - timedelta(seconds=1)) == 0
+    assert await expire(T10) == 1
+    status = await db_connection.scalar(
+        text("SELECT status FROM appointments WHERE id = :i"), {"i": hold["id"]}
+    )
+    assert status == "expired"

@@ -45,6 +45,9 @@ x-api: &api
     KEYCLOAK_ADMIN_URL: http://keycloak:8080
     SHUTDOWN_DRAIN_SECONDS: "10"
     LANGFUSE_HOST: ${LANGFUSE_HOST:-}
+    # Client address from X-Forwarded-For (DEPLOYMENT.md 10). The api containers publish no
+    # port, so only Caddy reaches them, and Caddy replaces a client-sent X-Forwarded-For.
+    FORWARDED_ALLOW_IPS: "*"
   stop_grace_period: 45s
   healthcheck:
     test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]

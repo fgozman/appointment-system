@@ -3,17 +3,24 @@ sleeps `WORKER_POLL_SECONDS`. Connects as `app_jobs` (BYPASSRLS)."""
 
 import asyncio
 import logging
+import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from datetime import datetime, timedelta
 from typing import Protocol
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from appointments.observability.metrics import DUE_LAG
-from appointments.worker.jobs import JOBS, Job, WorkerDeps
+from appointments.worker.jobs import JOBS, Attempt, Job, WorkerDeps
 
 log = logging.getLogger(__name__)
+
+# A row whose processing raised is passed over this long (by this worker), so the rows
+# due after it still run; then it is tried again. Failures stay visible in /metrics,
+# the log and `JobLag`.
+RETRY_FAILED_ROW_AFTER = timedelta(minutes=5)
 
 # Oldest due row not yet handled, per alerting job (`JobLag`, DEPLOYMENT.md 13.2).
 _OLDEST_DUE = {
@@ -56,25 +63,36 @@ class Worker:
         self._batch = batch
         self.totals: dict[str, int] = {}  # rows handled per job since start (/metrics)
         self.failures: dict[str, int] = {}
+        self._failed_rows: dict[str, dict[uuid.UUID, datetime]] = {}  # job -> row -> retry at
 
     @property
     def deps(self) -> WorkerDeps:
         return self._deps
 
     async def run_once(self) -> dict[str, int]:
-        """Rows handled per job. A failing row is rolled back and retried next pass."""
+        """Rows handled per job. A failing row is rolled back and passed over until
+        `RETRY_FAILED_ROW_AFTER`; a failure before any row was claimed ends the job's pass."""
         counts = {}
         for name, job in self._jobs:
             counts[name] = 0
+            now = self._deps.clock.now()
+            failed = self._failed_rows.setdefault(name, {})
+            for row_id in [r for r, retry_at in failed.items() if retry_at <= now]:
+                del failed[row_id]
             for _ in range(self._batch):
+                attempt = Attempt(frozenset(failed))
                 try:
                     async with self._database.jobs() as conn:
-                        if not await job(conn, self._deps):
+                        if not await job(conn, self._deps, attempt):
                             break
                 except Exception:
-                    log.exception("job failed", extra={"job": name})
+                    # The worker loop is the boundary: one row must not stop every company.
+                    log.exception("job failed", extra={"job": name, "row_id": attempt.row_id})
                     self.record_failure(name)
-                    break
+                    if attempt.row_id is None:
+                        break
+                    failed[attempt.row_id] = now + RETRY_FAILED_ROW_AFTER
+                    continue
                 counts[name] += 1
             self.record(name, counts[name])
         try:

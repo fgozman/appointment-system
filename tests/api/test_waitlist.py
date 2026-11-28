@@ -15,7 +15,7 @@ from sqlalchemy import text
 
 from appointments.services.notices import Notices
 from appointments.services.waitlist import Waitlist
-from tests.api.booking import PHONE, TUESDAY, Desk, desk, local, utc
+from tests.api.booking import PHONE, TUESDAY, Desk, desk, hold, local, utc
 from tests.api.conftest import PUBLIC_BASE_URL
 from tests.api.test_appointment_actions import client_token
 from tests.fakes.clock import FakeClock
@@ -770,6 +770,33 @@ async def test_T_P7_07_the_hold_job_leaves_a_waitlist_hold_with_open_offers_alon
     assert found[phone(1)].status == "open"
     [hold] = await waitlist_holds(desk)
     assert (hold.status, hold.hold_expires_at) == ("held", found[phone(1)].expires_at)
+
+
+async def test_T_P7_07_a_hold_request_leaves_a_waitlist_hold_with_open_offers_alone(
+    api: httpx.AsyncClient, desk: Desk, clock: FakeClock, worker: Any
+) -> None:
+    """Between an offer's deadline and the next worker pass the slot stays the waitlist's:
+    a public hold must not expire the waitlist hold (Flow D 6: the next entry gets it)."""
+    await set_waitlist_policy(desk, offer_mode="sequential")
+    await entries_in_order(api, desk, clock, 2)
+    await freed(api, desk)
+    [first] = await offers(desk)
+    clock.set(first.expires_at)
+
+    assert not await slot_is_public(api, desk)
+    response = await hold(
+        api, desk, local(TUESDAY, 9, 30), client={"phone": phone(9), "name": "Ion Pop"}
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "slot_taken"
+    assert (await waitlist_holds(desk))[0].status == "held"
+
+    await worker.run_once()
+
+    found = by_phone(await offers(desk))
+    assert (found[phone(0)].status, found[phone(1)].status) == ("expired", "open")
+    [kept] = await waitlist_holds(desk)
+    assert (kept.status, kept.hold_expires_at) == ("held", found[phone(1)].expires_at)
 
 
 # --- T-P7-08 -------------------------------------------------------------------------------

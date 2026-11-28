@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy import ColumnElement, case, or_, select
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -22,6 +22,7 @@ from appointments.db.models import (
     Service,
     ServiceResource,
     StayRule,
+    WaitlistOffer,
 )
 from appointments.domain import slots
 from appointments.domain.policies import EffectivePolicy, effective_policy
@@ -133,11 +134,18 @@ async def _exceptions(
 async def _busy(
     conn: AsyncConnection, ids: list[uuid.UUID], period: Range[datetime]
 ) -> dict[uuid.UUID, list[slots.Busy]]:
+    # A waitlist hold with open offers does not lapse on its own: the offer-timeout job
+    # decides whether the next entries get the slot (Flow D 6), as `expire_holds` does.
+    open_offers = (
+        select(WaitlistOffer.id)
+        .where(WaitlistOffer.hold_id == Appointment.id, WaitlistOffer.status == "open")
+        .exists()
+    )
     query = select(
         Appointment.resource_id,
         Appointment.period,
         Appointment.status,
-        Appointment.hold_expires_at,
+        case((open_offers, None), else_=Appointment.hold_expires_at).label("hold_expires_at"),
     ).where(
         Appointment.resource_id.in_(ids),
         Appointment.status.in_(sorted(slots.ACTIVE_STATUSES)),

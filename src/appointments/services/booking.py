@@ -1,6 +1,7 @@
 """Booking use cases (SPEC 10.2 Booking, Flow A steps 7-9, Flow C): holds and commits."""
 
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -506,7 +507,9 @@ async def auto_cancel(
     return Booked(updated, await service_context(conn, row["service_id"], require_active=False))
 
 
-async def claim_expired_hold(conn: AsyncConnection, now: datetime) -> dict[str, Any] | None:
+async def claim_expired_hold(
+    conn: AsyncConnection, now: datetime, skip: Collection[uuid.UUID] = ()
+) -> dict[str, Any] | None:
     """BR-04 job: one hold past its expiry, locked, skipping rows other workers hold. A
     waitlist hold with open offers is left to the offer-timeout job, which decides
     whether the next entries get it (Flow D 6)."""
@@ -517,7 +520,12 @@ async def claim_expired_hold(conn: AsyncConnection, now: datetime) -> dict[str, 
     )
     query = (
         select(Appointment)
-        .where(Appointment.status == "held", Appointment.hold_expires_at <= now, ~open_offers)
+        .where(
+            Appointment.status == "held",
+            Appointment.hold_expires_at <= now,
+            ~open_offers,
+            Appointment.id.not_in(skip),
+        )
         .order_by(Appointment.hold_expires_at, Appointment.id)
         .limit(1)
         .with_for_update(skip_locked=True)

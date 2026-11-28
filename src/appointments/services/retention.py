@@ -4,6 +4,7 @@ claimed with `FOR UPDATE SKIP LOCKED`; every statement names the company (the wo
 `app_jobs` bypasses RLS)."""
 
 import uuid
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -36,6 +37,7 @@ _DUE = text(
      WHERE (CAST(:now AS timestamptz) AT TIME ZONE c.time_zone)::time >= CAST(:at AS time)
        AND c.retention_run_on IS DISTINCT FROM
            CAST(CAST(:now AS timestamptz) AT TIME ZONE c.time_zone AS date)
+       AND c.id <> ALL(CAST(:skip AS uuid[]))
      ORDER BY c.id
      LIMIT 1
      FOR UPDATE OF c SKIP LOCKED
@@ -44,8 +46,11 @@ _DUE = text(
 ACTIVE = ("held", "booked", "confirmed")
 
 
-async def claim_due(conn: AsyncConnection, now: datetime) -> dict[str, Any] | None:
-    row = (await conn.execute(_DUE, {"now": now, "at": RUN_AT})).mappings().first()
+async def claim_due(
+    conn: AsyncConnection, now: datetime, skip: Collection[uuid.UUID] = ()
+) -> dict[str, Any] | None:
+    params = {"now": now, "at": RUN_AT, "skip": list(skip)}
+    row = (await conn.execute(_DUE, params)).mappings().first()
     return None if row is None else dict(row)
 
 

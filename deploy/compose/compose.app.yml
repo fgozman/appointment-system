@@ -45,6 +45,9 @@ services:
       KEYCLOAK_ADMIN_URL: http://keycloak:8080
       SHUTDOWN_DRAIN_SECONDS: "10"
       LANGFUSE_HOST: http://${OPS_PRIVATE_IP:?set OPS_PRIVATE_IP}:3000
+      # uvicorn takes the client address from X-Forwarded-For only from these addresses
+      # (the load balancer, DEPLOYMENT.md 10); otherwise every caller is the load balancer.
+      FORWARDED_ALLOW_IPS: ${EDGE_CIDR:?set EDGE_CIDR to the load balancer's private addresses}
     ports:
       - "${APP_PRIVATE_IP:?set APP_PRIVATE_IP}:8000:8000"
     # 10 s drain (/ready 503) + up to 30 s for in-flight requests (DEPLOYMENT.md 10).

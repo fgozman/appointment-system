@@ -1,7 +1,7 @@
 """Waitlist use cases (SPEC Flow D, BR-16): join, read, leave."""
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -550,12 +550,18 @@ async def decline(
     return declined
 
 
-async def claim_timed_out(conn: AsyncConnection, now: datetime) -> dict[str, Any] | None:
+async def claim_timed_out(
+    conn: AsyncConnection, now: datetime, skip: Collection[uuid.UUID] = ()
+) -> dict[str, Any] | None:
     """An open offer past its deadline. Not locked here: `time_out` locks the slot first
     (lock order); a second worker on the same offer finds it closed and moves on."""
     query = (
         select(WaitlistOffer)
-        .where(WaitlistOffer.status == "open", WaitlistOffer.expires_at <= now)
+        .where(
+            WaitlistOffer.status == "open",
+            WaitlistOffer.expires_at <= now,
+            WaitlistOffer.id.not_in(skip),
+        )
         .order_by(WaitlistOffer.expires_at, WaitlistOffer.id)
         .limit(1)
     )
@@ -672,7 +678,9 @@ async def _set_offer(
 # --- Entry expiry (Flow D end) --------------------------------------------------------------
 
 
-async def claim_expired_entry(conn: AsyncConnection, now: datetime) -> dict[str, Any] | None:
+async def claim_expired_entry(
+    conn: AsyncConnection, now: datetime, skip: Collection[uuid.UUID] = ()
+) -> dict[str, Any] | None:
     """A waiting (or offered) entry whose range has ended, locked, skipping rows other
     workers hold. Entries with an open offer wait for that offer to close; an offer ends at
     the latest at its slot's start, which lies inside the range, so this never delays."""
@@ -687,6 +695,7 @@ async def claim_expired_entry(conn: AsyncConnection, now: datetime) -> dict[str,
             WaitlistEntry.status.in_(rules.ACTIVE_ENTRY_STATUSES),
             WaitlistEntry.expires_at <= now,
             ~open_offer,
+            WaitlistEntry.id.not_in(skip),
         )
         .order_by(WaitlistEntry.expires_at, WaitlistEntry.id)
         .limit(1)

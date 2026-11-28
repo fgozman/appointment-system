@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import httpx
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from appointments.adapters.http_webhooks import HttpWebhookSender
+from appointments.adapters.http_webhooks import HttpWebhookSender, public_client
 from appointments.adapters.providers import build_email, build_messaging
 from appointments.adapters.system_clock import SystemClock
 from appointments.adapters.system_random import SystemRandomSource
@@ -28,9 +28,11 @@ class Built:
     worker: Worker
     engine: AsyncEngine
     http: httpx.AsyncClient
+    webhook_http: httpx.AsyncClient  # public addresses only (SSRF)
 
     async def aclose(self) -> None:
         await self.http.aclose()
+        await self.webhook_http.aclose()
         await self.engine.dispose()
 
 
@@ -38,6 +40,7 @@ def build(settings: Settings) -> Built:
     """Connects lazily. Without `WEBHOOK_SECRET_ENCRYPTION_KEY` webhook deliveries wait."""
     engine = create_engine(settings.database_url)
     http = httpx.AsyncClient()
+    webhook_http = public_client()
     clock = SystemClock()
     key = settings.webhook_secret_encryption_key
     notices = Notices(settings.public_base_url)
@@ -47,14 +50,14 @@ def build(settings: Settings) -> Built:
         email=build_email(settings, http),
         notices=notices,
         waitlist=Waitlist(clock, SystemRandomSource(), notices),
-        webhooks=HttpWebhookSender(http),
+        webhooks=HttpWebhookSender(webhook_http),
         secret_box=(
             SecretBox.from_base64(key, previous=settings.webhook_secret_encryption_key_previous)
             if key
             else None
         ),
     )
-    return Built(Worker(EngineJobsDatabase(engine), deps), engine, http)
+    return Built(Worker(EngineJobsDatabase(engine), deps), engine, http, webhook_http)
 
 
 async def run(settings: Settings, once: bool) -> None:

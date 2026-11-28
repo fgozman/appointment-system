@@ -24,6 +24,7 @@ DIGEST = "0" * 64
 REGISTRY = "registry.example.eu"
 APP_IP = "10.0.1.11"
 OPS_IP = "10.0.0.5"
+EDGE_CIDR = "10.0.0.0/16"
 
 pytestmark = [pytest.mark.docker, requires_docker]
 
@@ -106,6 +107,7 @@ def environment(tmp: Path) -> dict[str, str]:
         "PROMETHEUS_CONFIG": str(tmp / "prometheus.yml"),
         "APP_PRIVATE_IP": APP_IP,
         "OPS_PRIVATE_IP": OPS_IP,
+        "EDGE_CIDR": EDGE_CIDR,
         "APP_IMAGE": f"{REGISTRY}/appointments:abc123@sha256:{DIGEST}",
         "KEYCLOAK_IMAGE": f"{REGISTRY}/appointments-keycloak:26.8.2-abc123@sha256:{DIGEST}",
         "CADDY_IMAGE": f"{REGISTRY}/appointments-caddy:2.11.9-abc123@sha256:{DIGEST}",
@@ -185,3 +187,21 @@ def test_T_D_03_app_images_are_required_by_digest(name: str, env: dict[str, str]
     partial = {k: v for k, v in env.items() if k != "APP_IMAGE"}
     with pytest.raises(AssertionError, match="APP_IMAGE"):
         config(name, partial)
+
+
+@pytest.mark.parametrize(("name", "services", "trusted"), [
+    ("app", ("api",), EDGE_CIDR),
+    ("staging", ("api-1", "api-2"), "*"),
+])  # fmt: skip
+def test_T_D_03_api_trusts_forwarded_headers_from_the_edge_only(
+    name: str, services: tuple[str, ...], trusted: str, env: dict[str, str]
+) -> None:
+    """DEPLOYMENT.md 10: the client address comes from the edge's X-Forwarded-For."""
+    found = config(name, env)["services"]
+    assert {found[s]["environment"]["FORWARDED_ALLOW_IPS"] for s in services} == {trusted}
+
+
+def test_T_D_03_app_requires_the_edge_addresses(env: dict[str, str]) -> None:
+    partial = {k: v for k, v in env.items() if k != "EDGE_CIDR"}
+    with pytest.raises(AssertionError, match="EDGE_CIDR"):
+        config("app", partial)

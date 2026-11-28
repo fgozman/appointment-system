@@ -221,3 +221,33 @@ async def test_T_P5_16_suspended_company_deliveries_wait(
     await worker.run_once()
     assert route.calls.call_count == 0
     assert (await deliveries(desk))[0].status == "pending"
+
+
+async def test_T_P5_16_a_delivery_that_fails_to_process_does_not_block_the_others(
+    api: httpx.AsyncClient,
+    desk: Desk,
+    worker: Worker,
+    http_mock: respx.MockRouter,
+    clock: FakeClock,
+) -> None:
+    """A secret no key opens (e.g. after a botched key rotation) makes processing raise;
+    the deliveries due after it still go out, and it waits for the retry delay."""
+    broken, working = await endpoint(api, desk), await endpoint(api, desk)
+    route = http_mock.post(HOOK).mock(return_value=httpx.Response(204))
+    await book(api, desk)
+    await desk.conn.execute(
+        text("UPDATE webhook_endpoints SET secret_ciphertext = :junk WHERE id = :e"),
+        {"junk": b"\x00" * 40, "e": broken["id"]},
+    )
+    await desk.conn.execute(  # the broken delivery is the oldest due row
+        text("UPDATE webhook_deliveries SET next_attempt_at = :t WHERE endpoint_id = :e"),
+        {"t": clock.now() - timedelta(minutes=1), "e": broken["id"]},
+    )
+
+    await worker.run_once()
+    await worker.run_once()
+
+    status = {str(r.endpoint_id): (r.status, r.attempts) for r in await deliveries(desk)}
+    assert status == {working["id"]: ("delivered", 1), broken["id"]: ("pending", 0)}
+    assert route.call_count == 1
+    assert worker.failures == {"webhooks": 1}

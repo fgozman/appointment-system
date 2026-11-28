@@ -1,6 +1,7 @@
 """Outgoing webhook endpoints and the delivery log (SPEC 10.2 Admin). Endpoints need a
 user token (BR-23); signing secrets are shown once and stored encrypted (SPEC 13)."""
 
+import ipaddress
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -9,6 +10,7 @@ from fastapi import APIRouter, Depends, Response
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl
 from pydantic.json_schema import SkipJsonSchema
 
+from appointments.adapters.http_webhooks import is_public
 from appointments.api.crud import Admin, paged
 from appointments.api.dependencies import TenantContext, tenant
 from appointments.api.pagination import Cursor, Limit, Page, decode_cursor
@@ -43,7 +45,22 @@ def _https(url: HttpUrl) -> HttpUrl:
     return url
 
 
-HttpsUrl = Annotated[HttpUrl, AfterValidator(_https)]
+def _not_private(url: HttpUrl) -> HttpUrl:
+    """Obvious internal targets are refused here; the worker's transport checks every
+    resolved address at delivery (SSRF)."""
+    host = (url.host or "").strip("[]").rstrip(".").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        raise ValueError("webhook URLs must point to a public host")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return url  # a host name: resolved and checked at delivery
+    if not is_public(str(address)):
+        raise ValueError("webhook URLs must point to a public host")
+    return url
+
+
+HttpsUrl = Annotated[HttpUrl, AfterValidator(_https), AfterValidator(_not_private)]
 EventTypes = Annotated[list[EventType], Field(min_length=1), AfterValidator(unique)]
 
 

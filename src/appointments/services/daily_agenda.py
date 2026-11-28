@@ -3,6 +3,7 @@ next day's `booked` and `confirmed` appointments are emailed to the company's
 `inbox_email`, one line each: `HH:MM resource, service, reference: status`."""
 
 import uuid
+from collections.abc import Collection
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -29,6 +30,7 @@ _DUE = text(
             AND n.created_at >= (
               (CAST(CAST(:now AS timestamptz) AT TIME ZONE c.time_zone AS date)
                  + CAST(:at AS time)) AT TIME ZONE c.time_zone))
+       AND c.id <> ALL(CAST(:skip AS uuid[]))
      ORDER BY c.id
      LIMIT 1
      FOR UPDATE OF c SKIP LOCKED
@@ -36,8 +38,11 @@ _DUE = text(
 )
 
 
-async def claim_due(conn: AsyncConnection, now: datetime) -> uuid.UUID | None:
-    company_id: uuid.UUID | None = await conn.scalar(_DUE, {"now": now, "at": AGENDA_TIME})
+async def claim_due(
+    conn: AsyncConnection, now: datetime, skip: Collection[uuid.UUID] = ()
+) -> uuid.UUID | None:
+    params = {"now": now, "at": AGENDA_TIME, "skip": list(skip)}
+    company_id: uuid.UUID | None = await conn.scalar(_DUE, params)
     return company_id
 
 

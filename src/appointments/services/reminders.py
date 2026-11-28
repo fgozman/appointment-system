@@ -2,6 +2,7 @@
 the appointment is confirmed or no longer `booked`."""
 
 import uuid
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -45,10 +46,12 @@ async def skip_pending(conn: AsyncConnection, appointment_id: uuid.UUID) -> None
     )
 
 
-async def claim_due(conn: AsyncConnection, now: datetime) -> dict[str, Any] | None:
+async def claim_due(
+    conn: AsyncConnection, now: datetime, skip: Collection[uuid.UUID] = ()
+) -> dict[str, Any] | None:
     query = (
         select(Reminder)
-        .where(Reminder.status == "pending", Reminder.send_at <= now)
+        .where(Reminder.status == "pending", Reminder.send_at <= now, Reminder.id.not_in(skip))
         .order_by(Reminder.send_at, Reminder.id)
         .limit(1)
         .with_for_update(skip_locked=True)

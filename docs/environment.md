@@ -49,6 +49,8 @@ Model providers read their standard variables through LangChain: `OPENAI_API_KEY
 | `DOMAIN` | app, staging, Caddyfile | `api.<domain>`, `auth.<domain>`; from `deploy/env/<env>.env` |
 | `APP_IMAGE`, `KEYCLOAK_IMAGE`, `CADDY_IMAGE`, `BACKUP_IMAGE` | app, migrate, staging, ops | Images of the release, by digest (`registry/name:tag@sha256:…`); required |
 | `APP_PRIVATE_IP` | app | The app VM's private address; every port binds to it (DEPLOYMENT.md 4) |
+| `EDGE_CIDR` | app | The load balancer's private addresses (IPs or CIDRs, comma separated; `deploy/env/production.env`); the api's `FORWARDED_ALLOW_IPS` |
+| `FORWARDED_ALLOW_IPS` | app, staging (api) | Read by uvicorn: proxies whose `X-Forwarded-For` gives the client address (rate limits, `security_events.source_ip`); production `EDGE_CIDR`, staging `*` (only Caddy reaches the api) |
 | `OPS_PRIVATE_IP` | app, ops | The ops VM's private address (Langfuse, Loki, Grafana listen there) |
 | `OPS_ENV_FILE` | ops | Rendered `ops.env` (Langfuse, Grafana, Loki secrets); default `/run/appointments/ops.env` |
 | `SECRETS_DIR` | app, migrate, staging, ops | Directory of the per-role env files; default `/run/appointments` |

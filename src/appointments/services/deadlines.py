@@ -3,6 +3,8 @@
 `auto_cancel` cancels it; `keep_unconfirmed` keeps it and creates one inbox item
 `unconfirmed`. Appointments that have started are left alone."""
 
+import uuid
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 
@@ -15,7 +17,9 @@ from appointments.services import booking, inbox
 from appointments.services.notices import Notices
 
 
-async def claim_due(conn: AsyncConnection, now: datetime) -> dict[str, Any] | None:
+async def claim_due(
+    conn: AsyncConnection, now: datetime, skip: Collection[uuid.UUID] = ()
+) -> dict[str, Any] | None:
     deadline = func.coalesce(
         Service.confirmation_deadline_minutes, Company.confirmation_deadline_minutes
     )
@@ -44,6 +48,7 @@ async def claim_due(conn: AsyncConnection, now: datetime) -> dict[str, Any] | No
             start > now,
             start - func.make_interval(0, 0, 0, 0, 0, deadline) <= now,
             ~flagged,
+            Appointment.id.not_in(skip),
         )
         .order_by(start, Appointment.id)
         .limit(1)

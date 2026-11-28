@@ -6,6 +6,7 @@ import base64
 import pytest
 from typer.testing import CliRunner
 
+from appointments.adapters.http_webhooks import PublicAddressTransport
 from appointments.adapters.unconfigured import UnconfiguredEmail, UnconfiguredMessaging
 from appointments.cli import create_cli
 from appointments.config import Settings
@@ -39,6 +40,9 @@ async def test_P5_build_worker_uses_settings_without_connecting() -> None:
         assert isinstance(worker.deps.email, UnconfiguredEmail)
         assert worker.deps.notices.public_base_url == "https://api.example.eu"
         assert worker.deps.secret_box is None
+        # Webhooks get their own client that only reaches public addresses (SSRF).
+        assert isinstance(built.webhook_http._transport, PublicAddressTransport)
+        assert not isinstance(built.http._transport, PublicAddressTransport)
     finally:
         await built.aclose()
 
@@ -57,7 +61,7 @@ async def test_P5_run_forever_stops_when_asked() -> None:
 async def test_P5_a_failing_job_is_logged_and_the_pass_goes_on(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    async def broken(conn: object, deps: object) -> bool:
+    async def broken(conn: object, deps: object, attempt: object) -> bool:
         raise RuntimeError("boom")
 
     settings = Settings(database_url=UNREACHABLE_DB)

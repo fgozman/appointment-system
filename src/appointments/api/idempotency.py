@@ -7,7 +7,6 @@ from typing import Annotated, Any
 from fastapi import Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from appointments.api.dependencies import TenantContext
@@ -70,11 +69,8 @@ async def run_once(
                 idempotency.StoredResponse(status, body),
                 ctx.clock.now(),
             )
-    except IntegrityError:
-        async with ctx.transaction() as conn:
-            stored = await _stored(ctx, conn, idempotent)
-        if stored is not None:
-            return JSONResponse(stored.body, status_code=stored.status)
+    except idempotency.IdempotencyKeyTakenError:
+        return await _replay(ctx, idempotent)
     return JSONResponse(body, status_code=status)
 
 
@@ -86,16 +82,20 @@ async def create_once(
     create: Callable[[AsyncConnection], Awaitable[dict[str, Any]]],
     status: int = 201,
 ) -> JSONResponse:
-    """Run `create` (returning the JSON body) once per key, in one tenant transaction."""
-    async with ctx.transaction() as conn:
-        idempotent = None
-        if key is not None:
-            idempotent = _idempotent(request, key, payload)
+    """Run `create` (returning the JSON body) once per key, in one tenant transaction. Of
+    two concurrent first uses of a key, the later one is rolled back and replays the
+    response the first stored."""
+    if key is None:
+        async with ctx.transaction() as conn:
+            body = await create(conn)
+        return JSONResponse(body, status_code=status)
+    idempotent = _idempotent(request, key, payload)
+    try:
+        async with ctx.transaction() as conn:
             stored = await _stored(ctx, conn, idempotent)
             if stored is not None:
                 return JSONResponse(stored.body, status_code=stored.status)
-        body = await create(conn)
-        if idempotent is not None:
+            body = await create(conn)
             await idempotency.save(
                 conn,
                 ctx.company_id,
@@ -103,4 +103,16 @@ async def create_once(
                 idempotency.StoredResponse(status, body),
                 ctx.clock.now(),
             )
+    except idempotency.IdempotencyKeyTakenError:
+        return await _replay(ctx, idempotent)
     return JSONResponse(body, status_code=status)
+
+
+async def _replay(ctx: TenantContext, idempotent: idempotency.IdempotentRequest) -> JSONResponse:
+    """The response a concurrent request with the same key committed; a different body
+    under that key is `idempotency_mismatch`."""
+    async with ctx.transaction() as conn:
+        stored = await _stored(ctx, conn, idempotent)
+    if stored is None:
+        raise RuntimeError("idempotency key taken but no stored response is visible")
+    return JSONResponse(stored.body, status_code=stored.status)

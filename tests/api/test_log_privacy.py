@@ -90,7 +90,7 @@ async def test_T_P9_02_exception_text_is_scrubbed(
     """Database errors quote values (`DETAIL: Key (phone_e164)=(+40…)`): a failing job's
     traceback must not carry them."""
 
-    async def failing(conn: Any, deps: Any) -> bool:
+    async def failing(conn: Any, deps: Any, attempt: Any) -> bool:
         raise RuntimeError(f"Key (phone_e164, email)=({PHONE}, {EMAIL}) already exists")
 
     capsys.readouterr()

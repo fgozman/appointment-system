@@ -281,7 +281,7 @@ Keycloak and Langfuse each use their own role, limited to their database.
 
 ## 10. Edge: load balancer, reverse proxy and TLS
 
-- **Production:** the provider's managed load balancer terminates TLS (managed certificates for `api.<domain>` and `auth.<domain>`), redirects HTTP to HTTPS, health-checks targets, and forwards `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`.
+- **Production:** the provider's managed load balancer terminates TLS (managed certificates for `api.<domain>` and `auth.<domain>`), redirects HTTP to HTTPS, health-checks targets, and forwards `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`. The API trusts `X-Forwarded-For` only from the load balancer's private addresses (`EDGE_CIDR` in `deploy/env/production.env`, passed to uvicorn as `FORWARDED_ALLOW_IPS`), so per-IP failure tracking and `security_events.source_ip` see the caller, not the edge; on staging only Caddy reaches the api containers (`FORWARDED_ALLOW_IPS=*`; Caddy replaces a client-sent header).
 - **Path rules** (load balancer rules, or Caddy on staging): `auth.<domain>` forwards only `/realms/` and `/resources/` (except `/realms/master/`); everything else returns 404.
 - **Headers** set by the API (or the edge): `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Content-Security-Policy: default-src 'none'` on JSON responses, `Cache-Control: no-store` on authenticated responses.
 - **TLS:** 1.2 minimum, 1.3 preferred; modern cipher suites only.

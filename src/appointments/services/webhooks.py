@@ -13,7 +13,7 @@ import hmac
 import json
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -104,7 +104,9 @@ async def emit_appointment(
 # --- Delivery (worker) ----------------------------------------------------------------------
 
 
-async def claim_due(conn: AsyncConnection, now: datetime) -> dict[str, Any] | None:
+async def claim_due(
+    conn: AsyncConnection, now: datetime, skip: Collection[uuid.UUID] = ()
+) -> dict[str, Any] | None:
     query = (
         select(WebhookDelivery.__table__, WebhookEndpoint.url, WebhookEndpoint.secret_ciphertext)
         .join(
@@ -120,6 +122,7 @@ async def claim_due(conn: AsyncConnection, now: datetime) -> dict[str, Any] | No
             WebhookDelivery.next_attempt_at <= now,
             WebhookEndpoint.active.is_(True),
             Company.status == "active",
+            WebhookDelivery.id.not_in(skip),
         )
         .order_by(WebhookDelivery.next_attempt_at, WebhookDelivery.id)
         .limit(1)

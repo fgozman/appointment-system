@@ -115,6 +115,12 @@ async def test_T_P2_14_secret_shown_once_and_stored_encrypted(
         {**ENDPOINT, "url": "http://hooks.clinic.eu/x"},
         {**ENDPOINT, "url": "ftp://hooks.clinic.eu"},
         {**ENDPOINT, "url": "https://"},
+        {**ENDPOINT, "url": "https://10.0.0.5:8443/"},  # private network (SSRF)
+        {**ENDPOINT, "url": "https://127.0.0.1/x"},
+        {**ENDPOINT, "url": "https://169.254.169.254/latest/meta-data"},
+        {**ENDPOINT, "url": "https://[::1]/x"},
+        {**ENDPOINT, "url": "https://localhost/x"},
+        {**ENDPOINT, "url": "https://api.localhost/x"},
         {**ENDPOINT, "event_types": []},
         {**ENDPOINT, "event_types": ["appointment.exploded"]},
         {**ENDPOINT, "event_types": ["appointment.booked", "appointment.booked"]},
@@ -125,6 +131,7 @@ async def test_T_P2_14_url_must_be_https_and_events_known(
 ) -> None:
     response = await api.post("/v1/webhook-endpoints", headers=tenant_a.headers(), json=body)
     assert response.status_code == 422
+    assert response.json()["code"] == "invalid_request"
 
 
 async def test_T_P2_14_patch_and_delete(api: httpx.AsyncClient, tenant_a: ApiTenant) -> None:

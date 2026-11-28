@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from appointments.db.models import IdempotencyKey
@@ -18,6 +19,10 @@ KEY_LIFETIME = timedelta(hours=24)
 
 class IdempotencyMismatchError(Exception):
     pass
+
+
+class IdempotencyKeyTakenError(Exception):
+    """A concurrent request with the same key stored its response first."""
 
 
 @dataclass(frozen=True)
@@ -68,8 +73,11 @@ async def save(
     response: StoredResponse,
     now: datetime,
 ) -> None:
-    await conn.execute(
-        insert(IdempotencyKey).values(
+    """Raises `IdempotencyKeyTakenError` when a concurrent first use of the key committed
+    first (the insert waits for it); the caller rolls back and replays its response."""
+    statement = (
+        insert(IdempotencyKey)
+        .values(
             company_id=company_id,
             key=request.key,
             method=request.method,
@@ -79,4 +87,8 @@ async def save(
             response_body=response.body,
             created_at=now,
         )
+        .on_conflict_do_nothing(index_elements=["company_id", "key"])
+        .returning(IdempotencyKey.id)
     )
+    if await conn.scalar(statement) is None:
+        raise IdempotencyKeyTakenError

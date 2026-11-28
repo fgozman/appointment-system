@@ -7,7 +7,7 @@ queues the next channel of the row's fallback. Contacts and content are never lo
 
 import logging
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -180,10 +180,16 @@ async def queue(
 # --- Sending (worker) -----------------------------------------------------------------------
 
 
-async def claim_due(conn: AsyncConnection, now: datetime) -> dict[str, Any] | None:
+async def claim_due(
+    conn: AsyncConnection, now: datetime, skip: Collection[uuid.UUID] = ()
+) -> dict[str, Any] | None:
     query = (
         select(Notification)
-        .where(Notification.status == "queued", Notification.send_after <= now)
+        .where(
+            Notification.status == "queued",
+            Notification.send_after <= now,
+            Notification.id.not_in(skip),
+        )
         .order_by(Notification.send_after, Notification.id)
         .limit(1)
         .with_for_update(skip_locked=True)

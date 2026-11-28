@@ -7,7 +7,7 @@ session's new status. Transcripts never hold sensitive field answers.
 """
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, cast
@@ -328,7 +328,9 @@ def _is_idle(session: dict[str, Any], company: dict[str, Any], now: datetime) ->
     return session["status"] == "open" and last + idle <= now
 
 
-async def claim_idle(conn: AsyncConnection, now: datetime) -> dict[str, Any] | None:
+async def claim_idle(
+    conn: AsyncConnection, now: datetime, skip: Collection[uuid.UUID] = ()
+) -> dict[str, Any] | None:
     """A6 job: one open session idle for its company's `session_idle_minutes`, locked,
     skipping rows other workers hold."""
     idle_since = literal(now, TIMESTAMP(timezone=True)) - Company.session_idle_minutes * timedelta(
@@ -337,7 +339,11 @@ async def claim_idle(conn: AsyncConnection, now: datetime) -> dict[str, Any] | N
     query = (
         select(Session)
         .join(Company, Company.id == Session.company_id)
-        .where(Session.status == "open", Session.last_activity_at <= idle_since)
+        .where(
+            Session.status == "open",
+            Session.last_activity_at <= idle_since,
+            Session.id.not_in(skip),
+        )
         .order_by(Session.last_activity_at, Session.id)
         .limit(1)
         .with_for_update(of=Session, skip_locked=True)

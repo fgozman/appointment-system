@@ -6,6 +6,7 @@ from datetime import timedelta
 import httpx
 from sqlalchemy import text
 
+from appointments.services import daily_agenda, retention
 from appointments.worker.runner import Worker
 from tests.api.booking import TUESDAY, Desk, desk, local
 from tests.fakes.clock import FakeClock
@@ -88,3 +89,23 @@ async def test_T_P5_18_no_inbox_or_suspended_sends_nothing(
     await set_inbox(desk, INBOX, "suspended")
     await worker.run_once()
     assert email.sent == []
+
+
+async def test_T_P5_18_claim_passes_over_companies_that_failed(desk: Desk) -> None:
+    """The worker passes over a company whose run failed (`Attempt.skip`); the same holds
+    for the retention job's claim."""
+    await set_inbox(desk, INBOX)
+    company = desk.tenant.company_id
+    others = [
+        r.id
+        for r in await desk.conn.execute(
+            text("SELECT id FROM companies WHERE id <> :c"), {"c": company}
+        )
+    ]
+    agenda_at, retention_at = local(MONDAY, 18, 0), local(MONDAY, 3, 0)
+    assert await daily_agenda.claim_due(desk.conn, agenda_at, skip=others) == company
+    assert await daily_agenda.claim_due(desk.conn, agenda_at, skip=[*others, company]) is None
+    claimed = await retention.claim_due(desk.conn, retention_at, skip=others)
+    assert claimed is not None
+    assert claimed["id"] == company
+    assert await retention.claim_due(desk.conn, retention_at, skip=[*others, company]) is None

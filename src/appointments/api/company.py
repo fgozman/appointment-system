@@ -1,4 +1,4 @@
-from datetime import datetime, time
+from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from appointments.api.dependencies import TenantContext, tenant
+from appointments.api.schemas import WallTime
 from appointments.domain.policies import (
     E164,
     DeadlinePolicy,
@@ -44,8 +45,8 @@ class CompanySettings(BaseModel):
     max_horizon_days: int
     slots_shown: int
     reminder_offsets_minutes: list[int]
-    quiet_hours_start: time
-    quiet_hours_end: time
+    quiet_hours_start: WallTime
+    quiet_hours_end: WallTime
     confirmation_deadline_minutes: int
     deadline_policy: DeadlinePolicy
     cancellation_cutoff_minutes: int
@@ -80,8 +81,8 @@ class CompanySettingsPatch(BaseModel):
     max_horizon_days: PositiveInt | SkipJsonSchema[None] = None
     slots_shown: PositiveInt | SkipJsonSchema[None] = None
     reminder_offsets_minutes: ReminderOffsets | SkipJsonSchema[None] = None
-    quiet_hours_start: time | SkipJsonSchema[None] = None
-    quiet_hours_end: time | SkipJsonSchema[None] = None
+    quiet_hours_start: WallTime | SkipJsonSchema[None] = None
+    quiet_hours_end: WallTime | SkipJsonSchema[None] = None
     confirmation_deadline_minutes: NonNegativeInt | SkipJsonSchema[None] = None
     deadline_policy: DeadlinePolicy | SkipJsonSchema[None] = None
     cancellation_cutoff_minutes: NonNegativeInt | SkipJsonSchema[None] = None

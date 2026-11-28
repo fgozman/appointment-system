@@ -1,6 +1,6 @@
 """Services (SPEC 10.2 Admin; GET also booking, conversation)."""
 
-from datetime import datetime, time
+from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 from uuid import UUID
@@ -12,6 +12,7 @@ from sqlalchemy import ColumnElement
 from appointments.api.crud import Admin, CatalogueReader, merge, paged, partial
 from appointments.api.pagination import Cursor, Limit, Page, decode_cursor
 from appointments.api.resources import Resource
+from appointments.api.schemas import WallTime
 from appointments.db.models import Service as ServiceRow
 from appointments.domain.policies import (
     DeadlinePolicy,
@@ -54,8 +55,8 @@ class ServiceFields(BaseModel):
     slot_type: SlotType
     duration_minutes: PositiveInt | None = None
     buffer_minutes: NonNegativeInt = 0
-    check_in_time: time | None = None
-    check_out_time: time | None = None
+    check_in_time: WallTime | None = None
+    check_out_time: WallTime | None = None
     fee_amount: Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)] | None = None
     fee_currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] | None = None
     fee_kind: FeeKind | None = None

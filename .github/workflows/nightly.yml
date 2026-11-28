@@ -1,0 +1,61 @@
+# Daily (DEPLOYMENT.md 12): the full suite including slow, docker, network (pip-audit and
+# bandit, T-P10-03; Trivy, T-D-02), staging and drill tests on the local staging-like stack
+# (T-P10-04, T-D-07..T-D-17, T-D-10, T-P10-02) and schemathesis in-process (T-P10-01);
+# then schemathesis against the staging-like container stack. Never `eval` (real models).
+name: nightly
+
+on:
+  schedule:
+    - cron: "30 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UV_FROZEN: "1"
+
+jobs:
+  full-suite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.0"
+          enable-cache: true
+      - name: Install
+        run: uv sync --python 3.12
+      - name: Full suite (all markers but eval)
+        run: uv run pytest -m "not eval" --cov=src --cov-report=term-missing --cov-fail-under=90
+
+  contract-stack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.0"
+          enable-cache: true
+      - name: Install
+        run: uv sync --python 3.12
+      - name: Staging-like stack
+        env:
+          KEEP_STAGING_STACK: "1"
+        run: uv run pytest tests/deploy/test_compose_up.py -q
+      - name: Schemathesis against the stack (through the edge)
+        run: |
+          echo "127.0.0.1 api.staging.test auth.staging.test" | sudo tee -a /etc/hosts
+          docker cp appointments-staging-test-caddy-1:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/ca.crt"
+          key=$(uv run python -m tests.deploy.staging smoke-key)
+          echo "::add-mask::$key"
+          uv run schemathesis run https://api.staging.test:18443/openapi.json \
+            --url https://api.staging.test:18443 \
+            --header "Authorization: Bearer $key" \
+            --tls-verify "$RUNNER_TEMP/ca.crt" \
+            --checks not_a_server_error,status_code_conformance,content_type_conformance,response_schema_conformance \
+            --max-examples 25

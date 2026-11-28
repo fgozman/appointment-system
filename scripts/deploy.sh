@@ -94,10 +94,11 @@ load_environment() {
   read -r -a HOSTS <<<"$DEPLOY_HOSTS"
 }
 
-push_files() {  # repository deploy/ tree and rendered files to every host
+push_files() {  # repository deploy/ and scripts/ trees and rendered files to every host
   local work=$1
-  for host in "${HOSTS[@]}"; do
+  for host in "${HOSTS[@]}" "$OPS_HOST"; do
     rsync -a --delete "$ROOT/deploy/" "$host:$REMOTE_DIR/deploy/"
+    rsync -a --delete "$ROOT/scripts/" "$host:$REMOTE_DIR/scripts/"
     ssh "$host" "install -d -m 0700 $REMOTE_SECRETS"
     rsync -a --chmod=F600 "$work/secrets/" "$host:$REMOTE_SECRETS/"
     rsync -a --delete "$work/realms/" "$host:$REMOTE_DIR/realms/"
@@ -118,6 +119,7 @@ release() {
   # 1. secrets → per-role env files (never written outside tmpfs on the hosts)
   sops --decrypt --output-type json "$ROOT/deploy/secrets/$env.sops.yaml" |
     uv run --frozen python "$ROOT/scripts/render_config.py" env --out "$work/secrets"
+  rm -f "$work/secrets/smoke.env"  # read by this pipeline only, never stored on a host
   uv run --frozen python "$ROOT/scripts/render_config.py" realms --env "$env" \
     --domain "$DOMAIN" --out "$work/realms"
   uv run --frozen python "$ROOT/scripts/render_config.py" prometheus --env "$env" \
@@ -166,7 +168,28 @@ release() {
     "$ROOT/deploy/secrets/$env.sops.yaml" | sed 's/^/export /')"
   SMOKE_API_URL=https://api.$DOMAIN SMOKE_AUTH_URL=https://auth.$DOMAIN \
     uv run --frozen python "$ROOT/scripts/smoke_test.py"
+  record_release "$sha"
   log info "deployed $sha to $env"
+}
+
+record_release() {  # what is deployed: the drill and the next rollback read it
+  local sha=$1 content
+  content=$(printf 'APP_ENV=%s\nRELEASE_SHA=%s\nAPP_IMAGE=%s\nKEYCLOAK_IMAGE=%s\nCADDY_IMAGE=%s\nBACKUP_IMAGE=%s\n' \
+    "$APP_ENV" "$sha" "$APP_IMAGE" "$KEYCLOAK_IMAGE" "${CADDY_IMAGE:-}" "$BACKUP_IMAGE")
+  for host in "${HOSTS[@]}" "$OPS_HOST"; do
+    ssh "$host" "cat > $REMOTE_DIR/release.env" <<<"$content"
+  done
+}
+
+load_previous_release() {  # PREVIOUS_* from the first host's release.env unless given
+  local env=$1 first previous
+  load_environment "$env"
+  first=${HOSTS[0]}
+  previous=$(ssh "$first" "cat $REMOTE_DIR/release.env 2>/dev/null" || true)
+  [[ -n "$previous" ]] || return 0
+  PREVIOUS_SHA=${PREVIOUS_SHA:-$(sed -n 's/^RELEASE_SHA=//p' <<<"$previous")}
+  PREVIOUS_APP_IMAGE=${PREVIOUS_APP_IMAGE:-$(sed -n 's/^APP_IMAGE=//p' <<<"$previous")}
+  PREVIOUS_KEYCLOAK_IMAGE=${PREVIOUS_KEYCLOAK_IMAGE:-$(sed -n 's/^KEYCLOAK_IMAGE=//p' <<<"$previous")}
 }
 
 main() {
@@ -176,6 +199,7 @@ main() {
     roll) [[ $# -gt 0 ]] || die "usage: deploy.sh roll <service>..."; roll "$@" ;;
     release)
       [[ $# -eq 2 ]] || die "usage: deploy.sh release <env> <sha>"
+      load_previous_release "$1"
       if ! (release "$1" "$2"); then
         log error "release of $2 to $1 failed"
         if [[ -n "${PREVIOUS_SHA:-}" && -n "${PREVIOUS_APP_IMAGE:-}" ]]; then

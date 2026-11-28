@@ -318,7 +318,7 @@ GitHub Actions (or equivalent) in `.github/workflows/`:
 | `deploy` (reusable) | Called by `release.yml` | 1. Decrypt secrets. 2. Apply realm config with `keycloak-config-cli`. 3. Run `migrate` on app-vm-1. 4. Roll app-vm-1: drain, `docker compose pull && up -d`, wait for `/ready`. 5. Same for app-vm-2. 6. Smoke tests. 7. On failure: stop, redeploy previous `<sha>`, alert. |
 | `renovate` | Weekly | Dependency and image update pull requests |
 
-Deploys reach VMs over WireGuard from the CI runner (or from a self-hosted runner inside the private network). Production deploys require approval by a second person.
+Deploys reach VMs over WireGuard from the CI runner (or from a self-hosted runner inside the private network). Production deploys require approval by a second person. The approval is the `production` GitHub environment's required reviewers on the reusable `deploy.yml` job (a job calling a reusable workflow cannot name an environment itself). `scripts/deploy.sh release` records what it deployed in `/opt/appointments/release.env` on every host (sha, images): the next release reads it for the automatic rollback, and `drill.yml` (monthly, `scripts/restore_drill.sh` on the ops VM) uses the deployed images. `nightly.yml` runs every test but `eval` (slow, docker, network, staging and drill on the local stack) and schemathesis against the staging-like stack; staging deploys run the `staging` tests against staging. Renovate (`renovate.json`) opens update pull requests weekly with digests pinned.
 
 ---
 

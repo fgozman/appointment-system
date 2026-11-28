@@ -1,0 +1,106 @@
+# Merge to main (DEPLOYMENT.md 12): build the images (app, keycloak; caddy and backup for
+# staging and the ops VM) → SBOM → Trivy (fail on fixable critical/high; expiring exceptions in
+# deploy/security/trivyignore.yaml) → push tagged with the git SHA → deploy to staging
+# (smoke and staging tests) → approval by a second person → deploy to production.
+name: release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io/${{ github.repository_owner }}
+  TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      app_image: ${{ steps.push.outputs.app_image }}
+      keycloak_image: ${{ steps.push.outputs.keycloak_image }}
+      caddy_image: ${{ steps.push.outputs.caddy_image }}
+      backup_image: ${{ steps.push.outputs.backup_image }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build images
+        run: |
+          created=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          build() {  # build <name> <dockerfile> <tag>
+            docker build --file "deploy/docker/$2" --tag "$REGISTRY/$1:$3" \
+              --build-arg GIT_SHA="$GITHUB_SHA" --build-arg BUILD_DATE="$created" \
+              --build-arg SOURCE_REPOSITORY="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          }
+          build appointments app.Dockerfile "$GITHUB_SHA"
+          build appointments-keycloak keycloak.Dockerfile "26.8.2-$GITHUB_SHA"
+          build appointments-caddy caddy.Dockerfile "2.11.9-$GITHUB_SHA"
+          build appointments-backup backup.Dockerfile "$GITHUB_SHA"
+      - name: sbom
+        run: |
+          mkdir -p sbom
+          for image in appointments:$GITHUB_SHA appointments-keycloak:26.8.2-$GITHUB_SHA \
+                       appointments-caddy:2.11.9-$GITHUB_SHA appointments-backup:$GITHUB_SHA; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image \
+              --quiet --format cyclonedx "$REGISTRY/$image" > "sbom/${image%%:*}.cdx.json"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom/
+      - name: trivy (no fixable critical or high)
+        run: |
+          for image in appointments:$GITHUB_SHA appointments-keycloak:26.8.2-$GITHUB_SHA \
+                       appointments-caddy:2.11.9-$GITHUB_SHA appointments-backup:$GITHUB_SHA; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$PWD/deploy/security/trivyignore.yaml:/trivyignore.yaml:ro" "$TRIVY_IMAGE" image \
+              --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed \
+              --ignorefile /trivyignore.yaml --exit-code 1 "$REGISTRY/$image"
+          done
+      - name: docker push (tagged with the git SHA, never latest)
+        id: push
+        run: |
+          push() {  # push <output name> <image:tag>
+            docker push --quiet "$REGISTRY/$2"
+            echo "$1=$(docker inspect --format '{{index .RepoDigests 0}}' "$REGISTRY/$2")" >> "$GITHUB_OUTPUT"
+          }
+          push app_image "appointments:$GITHUB_SHA"
+          push keycloak_image "appointments-keycloak:26.8.2-$GITHUB_SHA"
+          push caddy_image "appointments-caddy:2.11.9-$GITHUB_SHA"
+          push backup_image "appointments-backup:$GITHUB_SHA"
+
+  staging:
+    needs: [build]
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: staging
+      sha: ${{ github.sha }}
+      app_image: ${{ needs.build.outputs.app_image }}
+      keycloak_image: ${{ needs.build.outputs.keycloak_image }}
+      caddy_image: ${{ needs.build.outputs.caddy_image }}
+      backup_image: ${{ needs.build.outputs.backup_image }}
+    secrets: inherit
+
+  production:
+    needs: [build, staging]
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: production
+      sha: ${{ github.sha }}
+      app_image: ${{ needs.build.outputs.app_image }}
+      keycloak_image: ${{ needs.build.outputs.keycloak_image }}
+      caddy_image: ${{ needs.build.outputs.caddy_image }}
+      backup_image: ${{ needs.build.outputs.backup_image }}
+    secrets: inherit

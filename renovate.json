@@ -1,0 +1,22 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Weekly update pull requests for images, actions and Python dependencies (DEPLOYMENT.md 5.3); updates pass staging before production.",
+  "extends": ["config:recommended"],
+  "schedule": ["before 6am on monday"],
+  "timezone": "Europe/Bucharest",
+  "pinDigests": true,
+  "enabledManagers": ["docker-compose", "dockerfile", "github-actions", "pep621", "custom.regex"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Images pinned in Python tests and scripts (POSTGRES_IMAGE, TRIVY_IMAGE, ...)",
+      "fileMatch": ["^tests/.+\\.py$", "^scripts/.+\\.sh$", "^\\.github/workflows/.+\\.yml$"],
+      "matchStrings": ["\"?(?<depName>[a-z0-9./-]+):(?<currentValue>[\\w.-]+)@(?<currentDigest>sha256:[0-9a-f]{64})"],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {"matchManagers": ["pep621"], "groupName": "python dependencies"},
+    {"matchPackageNames": ["quay.io/keycloak/keycloak", "adorsys/keycloak-config-cli"], "groupName": "keycloak"}
+  ]
+}

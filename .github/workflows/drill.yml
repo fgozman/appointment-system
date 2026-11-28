@@ -1,0 +1,51 @@
+# Monthly restore drill (T-D-10; DEPLOYMENT.md 14): on the ops VM, scripts/restore_drill.sh
+# restores the newest backup into a scratch database, runs the migrations check and the smoke
+# suite against it, removes it and records the result (restore_drill_last_success_timestamp_seconds).
+name: drill
+
+on:
+  schedule:
+    - cron: "0 4 3 * *"
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        options: [production, staging]
+        default: production
+
+permissions:
+  contents: read
+
+jobs:
+  drill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: ${{ inputs.environment || 'production' }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: WireGuard and SSH
+        env:
+          WIREGUARD_CONFIG: ${{ secrets.WIREGUARD_CONFIG }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.SSH_KNOWN_HOSTS }}
+          SSH_CONFIG: ${{ vars.SSH_CONFIG }}
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q wireguard-tools
+          echo "$WIREGUARD_CONFIG" | sudo tee /etc/wireguard/wg0.conf >/dev/null
+          sudo chmod 600 /etc/wireguard/wg0.conf
+          sudo wg-quick up wg0
+          install -d -m 0700 ~/.ssh
+          echo "$SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          echo "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          echo "$SSH_CONFIG" > ~/.ssh/config
+      - name: Restore drill on the ops VM
+        run: |
+          # release.env (written by scripts/deploy.sh) names the deployed images and the
+          # environment; deploy/env/<env>.env the drill's database host and network.
+          ssh "${{ vars.OPS_HOST }}" 'cd /opt/appointments && set -a && . ./release.env &&
+            . "deploy/env/$APP_ENV.env" && set +a &&
+            BACKUP_ENV_FILE=/run/appointments/backup.env DRILL_ENV_FILE=/run/appointments/drill.env \
+            TEXTFILE_DIR=/var/lib/node_exporter/textfile scripts/restore_drill.sh'
+      - name: Disconnect
+        if: always()
+        run: sudo wg-quick down wg0 || true

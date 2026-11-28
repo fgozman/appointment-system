@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,7 @@ from tests.deploy.stack import (
     DOMAIN,
     HTTP_PORT,
     HTTPS_PORT,
+    PROJECT,
     ROOT,
     STAGING,
     TEST_PASSWORD,
@@ -151,7 +153,7 @@ def _loki_logs(loki_url: str, since: float) -> str:
     return "\n".join(value[1] for stream in streams for value in stream["values"])
 
 
-def provision_smoke_company(stack: LocalStack) -> str:
+def provision_smoke_company(stack: LocalStack | Callable[[str], str]) -> str:
     """What runbook R-01 does once per environment: a synthetic company with an API key
     (admin, booking, staff for the cancel, conversation for T-D-16 and the load test).
     Returns the key; only its hash is stored."""
@@ -172,8 +174,23 @@ def provision_smoke_company(stack: LocalStack) -> str:
         SELECT company_id, 'Smoke', 'secret', '{key.key_id}', '\\x{key.key_hash.hex()}',
                ARRAY['admin', 'booking', 'staff', 'conversation'], '2099-01-01', id FROM admin
     """
-    stack.psql(sql)
+    (stack.psql if isinstance(stack, LocalStack) else stack)(sql)
     return key.key
+
+
+def main(argv: list[str]) -> None:
+    """`python -m tests.deploy.staging smoke-key`: provision the smoke company in a running
+    local stack (KEEP_STAGING_STACK=1) and print its API key (nightly schemathesis run)."""
+    if argv != ["smoke-key"]:
+        raise SystemExit("usage: python -m tests.deploy.staging smoke-key")
+
+    def psql(sql: str) -> str:
+        return docker(
+            "exec", f"{PROJECT}-postgres-1", "psql", "-U", "postgres", "-d", "appointments",
+            "-At", "-v", "ON_ERROR_STOP=1", "-c", sql,
+        )  # fmt: skip
+
+    print(provision_smoke_company(psql))
 
 
 def local_target(stack: LocalStack) -> StagingTarget:
@@ -214,3 +231,7 @@ def remote_target() -> StagingTarget:
 
 def read_lines(path: Path) -> list[str]:
     return path.read_text().splitlines()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

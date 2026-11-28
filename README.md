@@ -25,6 +25,7 @@ uv run pytest -m "not slow"               # fast loop
 uv run pytest -m docker                   # deployment tests that build or run images
 uv run pytest -m slow                     # slow tests, e.g. T-P2-43 against a real Keycloak container
 uv run appointments reencrypt-webhook-secrets  # after a webhook key rotation (R-07; DATABASE_URL as app_jobs)
+uv run pytest tests/deploy/test_compose_up.py   # T-P10-04: local staging-like stack (KEEP_STAGING_STACK=1 keeps it)
 uv run pytest -m network                  # needs the internet: pip-audit (T-P10-03), Trivy (T-D-02); nightly
 uv run bandit -r src -c pyproject.toml    # source security scan (T-P10-03)
 uv run pytest -m eval                     # opt-in real model evaluations, never in CI

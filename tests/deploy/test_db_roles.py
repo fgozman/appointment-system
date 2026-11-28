@@ -100,3 +100,23 @@ async def test_T_D_04_app_platform_can_use_its_three_tables(
     await db_connection.execute(text("SET LOCAL ROLE app_platform"))
     for table in ("companies", "company_users", "security_events"):
         await db_connection.execute(text(f"SELECT 1 FROM {table} LIMIT 1"))
+
+
+async def test_T_D_05_readiness_reads_the_migration_version_as_app_api(
+    db_connection: AsyncConnection,
+) -> None:
+    """/ready runs as app_api in deployed environments (found by T-P10-04)."""
+    from appointments.db.migrations import applied_revisions, expected_heads
+
+    await db_connection.execute(text("SET LOCAL ROLE app_api"))
+    assert await applied_revisions(db_connection) == expected_heads()
+
+
+@pytest.mark.parametrize("role", ["app_api", "app_jobs", "app_platform"])
+async def test_T_D_04_no_role_can_change_the_migration_version(
+    db_connection: AsyncConnection, role: str
+) -> None:
+    await db_connection.execute(text(f"SET LOCAL ROLE {role}"))
+    with pytest.raises(DBAPIError, match="permission denied"):
+        async with db_connection.begin_nested():
+            await db_connection.execute(text("UPDATE alembic_version SET version_num = 'x'"))

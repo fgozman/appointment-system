@@ -136,6 +136,11 @@ async def test_T_P2_17_every_admin_response_matches_the_openapi_schema(
         {"key": "reminder", "channel": "sms", "language": "ro", "body": "Ref {{reference_code}}"},
     )
     await call("GET", "/v1/message-templates")
+    await call(
+        "POST",
+        "/v1/message-templates/translate",
+        {"languages": ["de"], "keys": ["reminder"], "channels": ["sms"]},
+    )
     faq = await call(
         "POST", "/v1/faq-entries", {"question": "Q?", "answer": "A.", "language": "ro"}
     )

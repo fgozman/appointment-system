@@ -15,10 +15,12 @@ from appointments.domain import templates
 from appointments.domain.policies import Language
 from appointments.domain.templates import TemplateKey
 from appointments.services import crud
+from appointments.services import template_translation as translation
 
 router = APIRouter(prefix="/v1", tags=["admin"])
 
 Channel = Literal["whatsapp", "sms", "email", "chat", "api"]
+MessageChannel = Literal["whatsapp", "sms", "email"]
 
 
 class TemplateFields(BaseModel):
@@ -102,3 +104,63 @@ async def upsert_template(payload: TemplateFields, ctx: Admin) -> Any:
     async with ctx.transaction() as conn:
         row = (await conn.execute(upsert)).mappings().one()
     return dict(row)
+
+
+class TranslationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    languages: Annotated[list[Language], Field(min_length=1, max_length=20)]
+    keys: Annotated[list[TemplateKey], Field(min_length=1)] | None = Field(
+        default=None, description="Default: every template key"
+    )
+    channels: Annotated[list[MessageChannel], Field(min_length=1)] | None = Field(
+        default=None, description="Default: whatsapp, sms and email"
+    )
+
+
+class SkippedTranslation(BaseModel):
+    key: TemplateKey
+    channel: MessageChannel
+    language: str
+    reason: Literal[
+        "same_language",
+        "approved_exists",
+        "model_unavailable",
+        "invalid_output",
+        "placeholders_changed",
+    ]
+
+
+class TranslationResult(BaseModel):
+    items: list[MessageTemplate]
+    skipped: list[SkippedTranslation]
+
+
+def _unique(values: list[str]) -> list[str]:
+    return list(dict.fromkeys(values))
+
+
+@router.post("/message-templates/translate", response_model=TranslationResult)
+async def translate_templates(payload: TranslationRequest, ctx: Admin) -> Any:
+    """Unapproved drafts per language (T-P9-05), translated by the `translate_templates`
+    model from the company's approved template in its default language, else the built-in
+    English one. Approved templates are never replaced; drafts keep the source's
+    placeholders; skipped ones say why."""
+    keys = _unique(list(payload.keys or templates.TEMPLATE_KEYS))
+    channels = _unique(list(payload.channels or templates.CHANNELS))
+    languages = _unique(payload.languages)
+    targets = [
+        translation.Target(key, channel, language)
+        for language in languages
+        for key in keys
+        for channel in channels
+    ]
+    async with ctx.transaction() as conn:
+        plan = await translation.plan(conn, ctx.company_id, keys, channels, languages)
+    drafts, skipped = await translation.translate(plan, targets, ctx.services.chat_models)
+    async with ctx.transaction() as conn:
+        saved, raced = await translation.save(conn, ctx.company_id, drafts, ctx.clock.now())
+    return {
+        "items": saved,
+        "skipped": [{**vars(s.target), "reason": s.reason} for s in [*skipped, *raced]],
+    }

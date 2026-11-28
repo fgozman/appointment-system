@@ -1,4 +1,4 @@
-from typing import Literal, Self
+from typing import ClassVar, Literal, Self
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -26,6 +26,8 @@ PRODUCTION_REQUIRED = (
     "WEBHOOK_SECRET_ENCRYPTION_KEY",
     "PUBLIC_BASE_URL",
 )
+# The worker needs no Keycloak admin secret and no app_platform connection (least privilege).
+WORKER_PRODUCTION_REQUIRED = ("DATABASE_URL", "WEBHOOK_SECRET_ENCRYPTION_KEY", "PUBLIC_BASE_URL")
 _PRODUCTION_HTTPS = ("OIDC_PLATFORM_ISSUER", "OIDC_CUSTOMERS_ISSUER", "PUBLIC_BASE_URL")
 # Real client data never goes to the direct Anthropic API (SPEC 12.3).
 _PRODUCTION_BLOCKED_PROVIDERS = frozenset({"anthropic"})
@@ -53,6 +55,8 @@ class IdentityProviderSettings(BaseSettings):
 
 class Settings(IdentityProviderSettings):
     """Configuration from environment variables (DEPLOYMENT.md 6.1)."""
+
+    production_required: ClassVar[tuple[str, ...]] = PRODUCTION_REQUIRED
 
     app_env: Literal["local", "ci", "staging", "production"] = "local"
     database_url: str = Field(min_length=1)
@@ -103,14 +107,15 @@ class Settings(IdentityProviderSettings):
             return self
         problems = [
             f"{name} is required in production"
-            for name in PRODUCTION_REQUIRED
+            for name in self.production_required
             if name.lower() not in self.model_fields_set
             or not str(getattr(self, name.lower()) or "").strip()
         ]
         problems += [
             f"{name} must be an https:// URL in production"
             for name in _PRODUCTION_HTTPS
-            if name.lower() in self.model_fields_set
+            if name in self.production_required
+            and name.lower() in self.model_fields_set
             and not str(getattr(self, name.lower())).startswith("https://")
         ]
         if self.anthropic_api_key.get_secret_value():
@@ -145,3 +150,9 @@ class Settings(IdentityProviderSettings):
     @property
     def customers_clients(self) -> frozenset[str]:
         return _csv(self.oidc_customers_clients)
+
+
+class WorkerSettings(Settings):
+    """The job worker's settings: production requires only what the worker uses."""
+
+    production_required: ClassVar[tuple[str, ...]] = WORKER_PRODUCTION_REQUIRED

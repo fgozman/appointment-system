@@ -6,7 +6,13 @@ from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from appointments.cli import create_cli
-from appointments.config import PRODUCTION_REQUIRED, DatabaseSettings, Settings
+from appointments.config import (
+    PRODUCTION_REQUIRED,
+    WORKER_PRODUCTION_REQUIRED,
+    DatabaseSettings,
+    Settings,
+    WorkerSettings,
+)
 from appointments.main import create_app
 
 PRODUCTION = {
@@ -127,3 +133,47 @@ def test_T_D_19_migrate_needs_only_the_owner_database_url(
             production_env.delenv(name)
     production_env.setenv("ANTHROPIC_API_KEY", "irrelevant-for-migrations")
     assert DatabaseSettings().database_url == PRODUCTION["DATABASE_URL"]
+
+
+WORKER_REQUIRED = {"DATABASE_URL", "WEBHOOK_SECRET_ENCRYPTION_KEY", "PUBLIC_BASE_URL"}
+
+
+def test_T_D_19_worker_needs_only_its_own_variables(production_env: pytest.MonkeyPatch) -> None:
+    # Least privilege: the worker never holds the Keycloak admin secret or app_platform URL.
+    assert set(WORKER_PRODUCTION_REQUIRED) == WORKER_REQUIRED
+    for name in set(PRODUCTION_REQUIRED) - WORKER_REQUIRED:
+        production_env.delenv(name)
+    assert WorkerSettings().app_env == "production"
+
+
+@pytest.mark.parametrize("name", sorted(WORKER_REQUIRED))
+def test_T_D_19_worker_refuses_to_start_without_its_variables(
+    production_env: pytest.MonkeyPatch, name: str
+) -> None:
+    production_env.delenv(name)
+    with pytest.raises(ValidationError, match=f"(?i){name}"):
+        WorkerSettings()
+
+
+def test_T_D_19_worker_refuses_direct_anthropic_credentials(
+    production_env: pytest.MonkeyPatch,
+) -> None:
+    production_env.setenv("ANTHROPIC_API_KEY", "sk-ant-x")
+    with pytest.raises(ValidationError, match="ANTHROPIC_API_KEY"):
+        WorkerSettings()
+
+
+def test_T_D_19_worker_cli_uses_the_worker_settings(
+    production_env: pytest.MonkeyPatch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    production_env.delenv("KEYCLOAK_ADMIN_CLIENT_SECRET")
+    production_env.delenv("PLATFORM_DATABASE_URL")
+    seen: list[object] = []
+
+    async def fake_run(settings: object, once: bool) -> None:
+        seen.append(settings)
+
+    monkeypatch.setattr("appointments.worker.process.run", fake_run)
+    result = CliRunner().invoke(create_cli(), ["worker", "--once"])
+    assert result.exit_code == 0, result.output
+    assert isinstance(seen[0], WorkerSettings)

@@ -11,7 +11,7 @@ import typer
 
 from appointments.adapters.keycloak_admin import KeycloakAdmin
 from appointments.adapters.system_clock import SystemClock
-from appointments.config import IdentityProviderSettings, Settings, realm_of
+from appointments.config import IdentityProviderSettings, WorkerSettings, realm_of
 from appointments.domain.clients import EMAIL_PATTERN
 from appointments.ports.identity_provider import IdentityProviderError, IdentityProviderPort
 from appointments.services.platform_admins import bootstrap_platform_admin
@@ -80,7 +80,7 @@ def create_cli(open_identity_provider: OpenIdentityProvider = open_keycloak_admi
         ] = False,
     ) -> None:
         """Run the job worker (reminders, notifications); DATABASE_URL connects as app_jobs."""
-        asyncio.run(process.run(Settings(), once))
+        asyncio.run(process.run(WorkerSettings(), once))
 
     return app
 

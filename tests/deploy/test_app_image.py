@@ -159,3 +159,33 @@ def _wait_for_health(url: str, container: str, timeout: float = 60) -> Any:
             pass
         time.sleep(0.5)
     raise AssertionError(f"no /health:\n{docker('logs', container, check=False)}")
+
+
+def test_T_D_01_api_runs_one_process_per_container(image: dict[str, Any]) -> None:
+    """DEPLOYMENT.md 3.2: one uvicorn process per API container (scale by containers), so
+    one `/metrics` scrape sees every request of the container (T-D-15 alerts)."""
+    command = image["Config"]["Cmd"]
+    assert command[0] == "uvicorn"
+    assert "--workers" not in command or command[command.index("--workers") + 1] == "1"
+    container = docker(
+        "run", "--detach", "--read-only", "--tmpfs", "/tmp",  # noqa: S108 - container tmpfs
+        "--env", f"DATABASE_URL={UNREACHABLE_DB}", "--publish", "127.0.0.1::8000", TAG,
+    ).strip()  # fmt: skip
+    try:
+        port = docker("port", container, "8000/tcp").strip().splitlines()[0].rsplit(":", 1)[1]
+        base = f"http://127.0.0.1:{port}"
+        _wait_for_health(f"{base}/health", container)
+        for _ in range(20):
+            httpx.get(f"{base}/health", timeout=2)
+        for _ in range(3):  # every scrape sees all of them, not one process's share
+            body = httpx.get(f"{base}/metrics", timeout=2).text
+            counted = re.search(
+                r'^appointments_http_requests_total\{method="GET",route="/health",'
+                r'status="200"\} (\S+)$',
+                body,
+                re.MULTILINE,
+            )
+            assert counted, body
+            assert float(counted.group(1)) >= 21
+    finally:
+        docker("rm", "--force", container, check=False)

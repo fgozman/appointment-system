@@ -186,7 +186,7 @@ email adapters that refuse every send, so one-time codes are not delivered outsi
 
 `deploy/docker/app.Dockerfile` builds one image for api, worker, migrate and CLI: non-root (uid 10001),
 runs with a read-only root filesystem (`--read-only --tmpfs /tmp`), pinned base images, OCI labels.
-Default command: `uvicorn` with 2 workers and a 30 s graceful shutdown.
+Default command: `uvicorn` with one process (scale by running more containers, so `/metrics` covers the whole container) and a 30 s graceful shutdown.
 
 ## Observability
 

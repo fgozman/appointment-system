@@ -98,7 +98,7 @@ Rules: the same image digest moves from staging to production; configuration dif
 
 | Component | Image | Runs on | Replicas | CPU / RAM (limit) | Ports (private) | State |
 | --- | --- | --- | --- | --- | --- | --- |
-| `api` | `appointments:<sha>` (`uvicorn`, 2 workers) | app-vm-1, app-vm-2 | 1 per VM | 1 vCPU / 1 GB | 8000 HTTP, 8000 `/metrics` | Stateless |
+| `api` | `appointments:<sha>` (`uvicorn`, one process per container; scale by adding containers or VMs) | app-vm-1, app-vm-2 | 1 per VM | 1 vCPU / 1 GB | 8000 HTTP, 8000 `/metrics` | Stateless |
 | `worker` | `appointments:<sha>` (`appointments worker`) | app-vm-1, app-vm-2 | 1 per VM | 0.5 vCPU / 512 MB | 9100 `/metrics` | Stateless (jobs use `SKIP LOCKED`) |
 | `migrate` | `appointments:<sha>` (`alembic upgrade head`) | app-vm-1, one-shot per release | 0–1 | — | — | — |
 | `keycloak` | `appointments-keycloak:<version>-<sha>` | app-vm-1, app-vm-2 | 1 per VM, clustered | 2 vCPU / 2 GB | 8080 HTTP, 9000 management | Stateless (state in DB) |
@@ -243,7 +243,7 @@ Keycloak and Langfuse each use their own role, limited to their database.
 ### 7.3 Settings
 
 - TLS required for all connections (`sslmode=verify-full` with the provider CA).
-- Connection pools: API async pool size 10 per worker process (2 processes per container), worker pool 5; Keycloak default pool 100 max per node is reduced to 30. Total stays below the instance's `max_connections` with 30% headroom. Add PgBouncer (transaction mode) only when this is exceeded; RLS with `SET LOCAL` works in transaction mode.
+- Connection pools: API async pool size 10 per container (one process each), worker pool 5; Keycloak default pool 100 max per node is reduced to 30. Total stays below the instance's `max_connections` with 30% headroom. Add PgBouncer (transaction mode) only when this is exceeded; RLS with `SET LOCAL` works in transaction mode.
 - `statement_timeout` 30 s for `app_api`; `idle_in_transaction_session_timeout` 60 s.
 - Point-in-time recovery enabled (section 14).
 
@@ -327,7 +327,7 @@ Deploys reach VMs over WireGuard from the CI runner (or from a self-hosted runne
 | --- | --- | --- |
 | Metrics | API `/metrics` (request count, latency histograms, error rate per route), worker `/metrics` (job lag, failures per job type, notification sends per channel and status), Keycloak `:9000/metrics`, node-exporter, PostgreSQL provider metrics | Prometheus (30 days) |
 
-Application metrics (Phase 9, `src/appointments/observability/metrics.py`, Prometheus text format without extra dependencies): API `appointments_http_requests_total{method, route, status}` and `appointments_http_request_duration_seconds{method, route}` (route templates, never raw paths; buckets include 0.3 s and 1 s), `appointments_model_calls_total{node, outcome=ok|unavailable|invalid}`, `appointments_model_escalations_total{node}`, `appointments_notifications_total{channel, status=sent|failed|delivered}` (worker sends and API status callbacks); worker `appointments_worker_rows_total`, `appointments_worker_failures_total`, `appointments_webhook_dead_letters_total`, `appointments_worker_due_lag_seconds{queue=reminders|waitlist_offers}`. Values are per process. **Open (Phase 10):** the API container runs 2 uvicorn worker processes, so a scrape of `:8000/metrics` reaches one of them at random; production needs either one process per API container or a multi-process metrics store before the API rate alerts are trustworthy. Uptime and TLS probes run in blackbox-exporter on the ops VM; `backup_last_success_timestamp_seconds{kind="base"}` is pushed by the backup job (Phase 10). Loki's image has no shell, so its compose healthcheck verifies the configuration and Prometheus scrapes it for liveness.
+Application metrics (Phase 9, `src/appointments/observability/metrics.py`, Prometheus text format without extra dependencies): API `appointments_http_requests_total{method, route, status}` and `appointments_http_request_duration_seconds{method, route}` (route templates, never raw paths; buckets include 0.3 s and 1 s), `appointments_model_calls_total{node, outcome=ok|unavailable|invalid}`, `appointments_model_escalations_total{node}`, `appointments_notifications_total{channel, status=sent|failed|delivered}` (worker sends and API status callbacks); worker `appointments_worker_rows_total`, `appointments_worker_failures_total`, `appointments_webhook_dead_letters_total`, `appointments_worker_due_lag_seconds{queue=reminders|waitlist_offers}`. Values are per process; each API container runs one uvicorn process (3.2), so one scrape of `:8000/metrics` covers all of the container's requests (checked by T-D-01). Uptime and TLS probes run in blackbox-exporter on the ops VM; `backup_last_success_timestamp_seconds{kind="base"}` is pushed by the backup job (Phase 10). Loki's image has no shell, so its compose healthcheck verifies the configuration and Prometheus scrapes it for liveness.
 | Logs | JSON stdout of every container (SPEC: no personal data) | Loki (30 days, chunks in object storage) |
 | LLM traces | LangGraph via Langfuse SDK / OpenTelemetry | Langfuse |
 | Uptime | External HTTPS probe of `/ready` on `api` and `/realms/customers/.well-known/openid-configuration` on `auth` every minute | Provider uptime checks or Grafana synthetic checks |

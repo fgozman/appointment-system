@@ -3,8 +3,8 @@
 record; each serves it on its own `/metrics` (API: port 8000, worker: 9100; private).
 
 Labels carry route templates, node, job and channel names only, never ids or personal data.
-Values live per process: with several uvicorn workers per container each process answers
-for itself (see DEPLOYMENT.md 13.1).
+Values live per process; the API image runs one uvicorn process per container, so a scrape
+covers the whole container (DEPLOYMENT.md 3.2, 13.1).
 """
 
 import threading

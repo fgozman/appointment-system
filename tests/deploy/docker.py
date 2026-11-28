@@ -1,12 +1,20 @@
+import os
 import shutil
 import subprocess
 
 import pytest
 
 
-def docker(*args: str, check: bool = True, timeout: float = 600) -> str:
+def docker(
+    *args: str, check: bool = True, timeout: float = 600, env: dict[str, str] | None = None
+) -> str:
     result = subprocess.run(
-        ["docker", *args], capture_output=True, text=True, check=False, timeout=timeout
+        ["docker", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=timeout,
+        env=None if env is None else os.environ | env,
     )
     if check and result.returncode != 0:
         raise AssertionError(f"docker {' '.join(args)} failed:\n{result.stderr[-4000:]}")

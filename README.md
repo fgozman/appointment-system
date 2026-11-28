@@ -30,6 +30,10 @@ uv run ruff check . && uv run ruff format --check .
 uv run mypy src tests alembic scripts     # strict
 uv run python scripts/export_openapi.py openapi.json   # generate + validate OpenAPI 3.1
 docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse HEAD) -t appointments:dev .
+docker compose --profile langfuse up -d   # local Langfuse on 127.0.0.1:3000 (LANGFUSE_PORT)
+docker compose --profile mail up -d mailpit   # local mail catcher, UI on 127.0.0.1:8025
+docker run --rm -v "$PWD/deploy/observability:/etc/prometheus:ro" --entrypoint promtool \
+  prom/prometheus:v3.16.0 test rules /etc/prometheus/alerts_test.yml   # alert unit tests (T-D-15)
 ```
 
 ## Environment variables
@@ -64,6 +68,8 @@ docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse
 | `AWS_REGION` (+ AWS default credentials) | — | Models with provider `bedrock` (an EU region) |
 | `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` (+ Google default credentials) | — | Models with provider `vertex` (an EU location) |
 | `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | — | Conversation traces to Langfuse over OpenTelemetry (`<host>/api/public/otel`); any empty → no traces |
+| `LANGFUSE_PORT` | `3000` | Compose only: host port of the local Langfuse web UI and OTLP endpoint |
+| `T_D_18_LANGFUSE_URL` | — | Test only: run T-D-18 against an already running local Langfuse instead of starting one |
 | `EVAL_MODELS` | `anthropic:claude-haiku-5-5` | `-m eval` only: models to evaluate, `provider:model[@base_url]`, comma separated |
 
 Signing keys are fetched from `<issuer>/protocol/openid-connect/certs` and cached for 10 minutes.
@@ -77,6 +83,9 @@ Until the Twilio and Brevo adapters are configured, every send fails and is logg
 
 ## Operations endpoints
 
+- `GET /metrics` → Prometheus text (requests and latency per route template, model calls and
+  escalations, notification statuses); private, never routed by the edge. The worker serves its
+  own on `WORKER_METRICS_PORT` (jobs, notification sends, dead letters, due lag).
 - `GET /health` → 200 `{"status":"ok"}`; process alive, no dependencies.
 - `GET /ready` → 200 `{"status":"ok"}`, or 503 `{"status":"not_ready","reason":…}` with reason
   `draining`, `database_unreachable` or `migrations_behind`.
@@ -178,6 +187,30 @@ email adapters that refuse every send, so one-time codes are not delivered outsi
 `deploy/docker/app.Dockerfile` builds one image for api, worker, migrate and CLI: non-root (uid 10001),
 runs with a read-only root filesystem (`--read-only --tmpfs /tmp`), pinned base images, OCI labels.
 Default command: `uvicorn` with 2 workers and a 30 s graceful shutdown.
+
+## Observability
+
+Local traces (T-P9-06, manual check):
+
+```bash
+docker compose --profile langfuse up -d --wait langfuse-web langfuse-worker
+export LANGFUSE_HOST=http://localhost:3000 LANGFUSE_PUBLIC_KEY=pk-lf-local LANGFUSE_SECRET_KEY=sk-lf-local
+uv run uvicorn appointments.main:app --reload   # with DATABASE_URL etc. as in Quick start
+# start a session and send one message (POST /v1/sessions, POST /v1/sessions/{id}/messages)
+```
+
+Open http://localhost:3000, sign in as `dev@example.eu` / `langfuse-local` (local only), project
+*appointments* → Traces: each turn is a `conversation_turn` trace in the session, with one span
+per graph node; nodes that called a model are generations with model, tokens and cost. No
+message text appears. `uv run pytest tests/deploy/test_langfuse_trace.py -m docker` (T-D-18)
+automates the same check; Langfuse needs a few GB of free Docker disk (its MinIO refuses
+writes when the disk is nearly full).
+
+Production ops VM: `deploy/compose/compose.ops.yml` (Langfuse, Prometheus, Alertmanager, Loki,
+Grafana, exporters, Alloy) with the configuration in `deploy/observability/`: `alerts.yml`
+(every alert of DEPLOYMENT.md 13.2, unit-tested in `alerts_test.yml`), `prometheus.yml`,
+`alertmanager.yml`, `blackbox.yml`, `loki.yml`, `alloy.alloy`, Grafana provisioning and
+dashboards.
 
 ## Secrets
 

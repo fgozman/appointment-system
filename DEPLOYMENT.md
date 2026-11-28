@@ -103,11 +103,12 @@ Rules: the same image digest moves from staging to production; configuration dif
 | `migrate` | `appointments:<sha>` (`alembic upgrade head`) | app-vm-1, one-shot per release | 0–1 | — | — | — |
 | `keycloak` | `appointments-keycloak:<version>-<sha>` | app-vm-1, app-vm-2 | 1 per VM, clustered | 2 vCPU / 2 GB | 8080 HTTP, 9000 management | Stateless (state in DB) |
 | `keycloak-config` | `adorsys/keycloak-config-cli` pinned (6.6.0-26.8.1), `IMPORT_CACHE_ENABLED=false` | CI/CD job against production | one-shot | — | — | — |
-| `langfuse-web`, `langfuse-worker` | `langfuse/langfuse`, `langfuse/langfuse-worker` pinned v3 | ops-vm | 1 each | 1 vCPU / 2 GB each | 3000 | Postgres + ClickHouse + Redis + object storage |
+| `langfuse-web`, `langfuse-worker` | `langfuse/langfuse`, `langfuse/langfuse-worker` pinned v3 (3.227.1) | ops-vm | 1 each | 1 vCPU / 2 GB each | 3000 | Postgres + ClickHouse + Redis + object storage |
 | `clickhouse` | `clickhouse/clickhouse-server` pinned | ops-vm | 1 | 2 vCPU / 4 GB | 8123, 9000 | Local volume, backed up |
 | `redis` | `valkey/valkey` pinned | ops-vm | 1 | 0.25 vCPU / 512 MB | 6379 | Ephemeral queue |
 | `prometheus`, `alertmanager`, `loki`, `grafana` | official images pinned | ops-vm | 1 each | 0.5–1 vCPU / 1–2 GB each | 9090, 9093, 3100, 3001 | Local volumes; Loki chunks in object storage |
-| `promtail` (or Grafana Alloy) | pinned | every VM | 1 per VM | 0.25 vCPU / 256 MB | — | — |
+| `alloy` (Grafana Alloy; promtail is end-of-life) | pinned | every VM | 1 per VM | 0.25 vCPU / 256 MB | — | — |
+| `blackbox-exporter`, `postgres-exporter` | official images pinned | ops-vm | 1 each | 0.25 vCPU / 256 MB each | 9115, 9187 | — (uptime/TLS probes; database metrics as `app_readonly`) |
 | `node-exporter` | pinned | every VM | 1 per VM | small | 9101 | — |
 | PostgreSQL 16 | managed service | provider | primary + standby | start 2 vCPU / 8 GB | 5432 | PITR enabled |
 
@@ -116,7 +117,7 @@ VM baseline: app VMs 4 vCPU / 8 GB each; ops VM 4 vCPU / 16 GB; staging one VM 4
 ### 3.3 Staging and local
 
 - `compose.staging.yml`: every component of 3.2 on one VM, PostgreSQL as a container with a daily dump, Caddy as reverse proxy with automatic TLS for `api.staging.<domain>` and `auth.staging.<domain>`.
-- `compose.dev.yml`: `postgres`, `keycloak` (`start-dev --import-realm`, embedded dev database in the `keycloak-data` volume, `127.0.0.1:8080`), a one-shot `keycloak-config` service (profile `config`, `adorsys/keycloak-config-cli` pinned, cache off so drift is reverted), a `worker` service (profile `worker`, built from `app.Dockerfile`, `appointments worker`, healthcheck on its `/metrics`, no published ports; locally it connects as the database owner because the roles are `NOLOGIN`), optional `langfuse` stack and `mailpit` for emails. The API runs on the host with `uvicorn --reload`.
+- `compose.dev.yml`: `postgres`, `keycloak` (`start-dev --import-realm`, embedded dev database in the `keycloak-data` volume, `127.0.0.1:8080`), a one-shot `keycloak-config` service (profile `config`, `adorsys/keycloak-config-cli` pinned, cache off so drift is reverted), a `worker` service (profile `worker`, built from `app.Dockerfile`, `appointments worker`, healthcheck on its `/metrics`, no published ports; locally it connects as the database owner because the roles are `NOLOGIN`), optional `langfuse` stack (profile `langfuse`: web on `127.0.0.1:${LANGFUSE_PORT:-3000}`, worker, its own PostgreSQL, ClickHouse, Valkey and MinIO, unpublished; a project with the local-only keys `pk-lf-local`/`sk-lf-local` is created on first start; MinIO's publisher ships only `latest`, so it is pinned by digest alone) and `mailpit` for emails (profile `mail`, UI on `127.0.0.1:8025`). The API runs on the host with `uvicorn --reload`.
 
 ### 3.4 Kubernetes variant (when needed)
 
@@ -268,8 +269,9 @@ Keycloak and Langfuse each use their own role, limited to their database.
 
 - Self-hosted v3 on ops-vm: `langfuse-web`, `langfuse-worker`, ClickHouse, Valkey (Redis-compatible), PostgreSQL (`langfuse` database on the managed cluster), object storage bucket `langfuse-<env>` in the EU.
 - Reachable only over VPN (`langfuse.<domain>` resolves to a private address) and from app VMs for trace ingestion.
-- Authentication for people: Langfuse sign-in through Keycloak `platform` realm (OIDC) so platform admins use the same MFA account; local sign-up disabled.
-- Trace content follows SPEC section 12.4: no one-time codes, no `sensitive` fields; message text retention follows the transcript retention of SPEC section 14 (90 days) via Langfuse data retention settings.
+- Authentication for people: Langfuse sign-in through Keycloak `platform` realm (OIDC, confidential client `langfuse` in `platform-realm.json`, secret only in SOPS) so platform admins use the same MFA account; local sign-up and password sign-in disabled.
+- `deploy/compose/compose.ops.yml` runs it with Prometheus, Alertmanager, Loki, Grafana, blackbox-exporter, postgres-exporter, node-exporter and Alloy; only Langfuse (3000), Loki (3100) and Grafana (3001) listen, on the ops VM's private address (`OPS_PRIVATE_IP`); secrets come from the tmpfs env file (`OPS_ENV_FILE`) and `/run/appointments/secrets`.
+- Trace content follows SPEC section 12.4: no one-time codes, no `sensitive` fields. In v1 spans carry ids, model names, tokens and cost only, never prompts, replies or message text (SPEC Phase 9 decisions), so no transcript retention applies inside Langfuse; if text is ever added, it must follow the transcript retention of SPEC section 14 (90 days) via Langfuse data retention settings.
 - ClickHouse data backed up daily to object storage; loss of Langfuse data does not affect bookings.
 
 ---
@@ -324,6 +326,8 @@ Deploys reach VMs over WireGuard from the CI runner (or from a self-hosted runne
 | Signal | Source | Store |
 | --- | --- | --- |
 | Metrics | API `/metrics` (request count, latency histograms, error rate per route), worker `/metrics` (job lag, failures per job type, notification sends per channel and status), Keycloak `:9000/metrics`, node-exporter, PostgreSQL provider metrics | Prometheus (30 days) |
+
+Application metrics (Phase 9, `src/appointments/observability/metrics.py`, Prometheus text format without extra dependencies): API `appointments_http_requests_total{method, route, status}` and `appointments_http_request_duration_seconds{method, route}` (route templates, never raw paths; buckets include 0.3 s and 1 s), `appointments_model_calls_total{node, outcome=ok|unavailable|invalid}`, `appointments_model_escalations_total{node}`, `appointments_notifications_total{channel, status=sent|failed|delivered}` (worker sends and API status callbacks); worker `appointments_worker_rows_total`, `appointments_worker_failures_total`, `appointments_webhook_dead_letters_total`, `appointments_worker_due_lag_seconds{queue=reminders|waitlist_offers}`. Values are per process. **Open (Phase 10):** the API container runs 2 uvicorn worker processes, so a scrape of `:8000/metrics` reaches one of them at random; production needs either one process per API container or a multi-process metrics store before the API rate alerts are trustworthy. Uptime and TLS probes run in blackbox-exporter on the ops VM; `backup_last_success_timestamp_seconds{kind="base"}` is pushed by the backup job (Phase 10). Loki's image has no shell, so its compose healthcheck verifies the configuration and Prometheus scrapes it for liveness.
 | Logs | JSON stdout of every container (SPEC: no personal data) | Loki (30 days, chunks in object storage) |
 | LLM traces | LangGraph via Langfuse SDK / OpenTelemetry | Langfuse |
 | Uptime | External HTTPS probe of `/ready` on `api` and `/realms/customers/.well-known/openid-configuration` on `auth` every minute | Provider uptime checks or Grafana synthetic checks |
@@ -433,7 +437,9 @@ deploy/
 ├── observability/
 │   ├── prometheus.yml
 │   ├── alerts.yml + alerts_test.yml
-│   ├── loki.yml, promtail.yml
+│   ├── alertmanager.yml, blackbox.yml
+│   ├── loki.yml, alloy.alloy    # Grafana Alloy ships container logs (promtail is end-of-life)
+│   ├── grafana/provisioning/    # datasources and dashboard provider
 │   └── dashboards/*.json
 ├── secrets/                     # *.sops.yaml per environment
 └── vm/                          # VM bootstrap and hardening scripts

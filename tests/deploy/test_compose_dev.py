@@ -92,3 +92,53 @@ def test_P5_dev_compose_has_a_worker_container(path: str) -> None:
     assert env["WORKER_METRICS_PORT"] == "9100"
     assert worker["read_only"] is True
     assert "worker" not in _config(ROOT / path)["services"]
+
+
+LANGFUSE_SERVICES = {
+    "langfuse-web",
+    "langfuse-worker",
+    "langfuse-postgres",
+    "langfuse-clickhouse",
+    "langfuse-valkey",
+    "langfuse-minio",
+}
+DIGEST_ONLY = re.compile(r"^[\w./-]+@sha256:[0-9a-f]{64}$")  # publisher ships only `latest`
+
+
+@pytest.mark.parametrize("path", ["docker-compose.yml", "deploy/compose/compose.dev.yml"])
+def test_T_P9_06_dev_compose_runs_langfuse_under_its_profile(path: str) -> None:
+    """SPEC 15 Phase 9: Langfuse joins the local stack (`--profile langfuse`); the web UI and
+    OTLP endpoint on 127.0.0.1:3000 (LANGFUSE_PORT), everything else unpublished; a
+    project with local-only keys is created on first start."""
+    services = _config(ROOT / path, "langfuse")["services"]
+    assert set(services) >= LANGFUSE_SERVICES
+    assert not LANGFUSE_SERVICES & set(_config(ROOT / path)["services"])  # opt-in
+    for name in LANGFUSE_SERVICES:
+        service = services[name]
+        assert service["profiles"] == ["langfuse"], name
+        assert PINNED.match(service["image"]) or DIGEST_ONLY.match(service["image"]), name
+        assert service["healthcheck"]["test"], name
+        assert service["restart"] == "unless-stopped", name
+        if name != "langfuse-web":
+            assert "ports" not in service, name
+    web = services["langfuse-web"]
+    assert web["image"].startswith("langfuse/langfuse:3.")
+    assert [(p["host_ip"], p["published"], p["target"]) for p in web["ports"]] == [
+        ("127.0.0.1", "3000", 3000)
+    ]
+    env = web["environment"]
+    assert env["LANGFUSE_INIT_PROJECT_PUBLIC_KEY"] == "pk-lf-local"
+    assert env["LANGFUSE_INIT_PROJECT_SECRET_KEY"] == "sk-lf-local"
+    assert env["TELEMETRY_ENABLED"] == "false"
+    assert services["langfuse-postgres"]["image"] == POSTGRES_IMAGE
+
+
+@pytest.mark.parametrize("path", ["docker-compose.yml", "deploy/compose/compose.dev.yml"])
+def test_P9_dev_compose_has_mailpit_for_local_email(path: str) -> None:
+    services = _config(ROOT / path, "mail")["services"]
+    mailpit = services["mailpit"]
+    assert PINNED.match(mailpit["image"]), mailpit["image"]
+    assert mailpit["profiles"] == ["mail"]
+    assert [(p["host_ip"], p["published"], p["target"]) for p in mailpit["ports"]] == [
+        ("127.0.0.1", "8025", 8025)
+    ]

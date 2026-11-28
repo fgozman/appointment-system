@@ -20,6 +20,7 @@ from appointments.db.models import Client, ClientConsent, Company, MessageTempla
 from appointments.domain import templates
 from appointments.domain.companies import may_send_messages
 from appointments.domain.notifications import Route, routes
+from appointments.observability import metrics
 from appointments.ports.email import EmailPort
 from appointments.ports.messaging import DeliveryError, MessagingPort
 
@@ -242,8 +243,10 @@ async def send(
         )
         await _set(conn, row["id"], now, status="failed", error="send failed")
         await _fall_back(conn, row, now)
+        metrics.NOTIFICATIONS.inc(channel=row["channel"], status="failed")
         return "failed"
     await _set(conn, row["id"], now, status="sent", provider_message_id=provider_id, sent_at=now)
+    metrics.NOTIFICATIONS.inc(channel=row["channel"], status="sent")
     return "sent"
 
 
@@ -304,5 +307,6 @@ async def apply_status(
     await _set(
         conn, row["id"], now, status=status, error="delivery failed" if status == "failed" else None
     )
+    metrics.NOTIFICATIONS.inc(channel=row["channel"], status=status)
     if status == "failed":
         await _fall_back(conn, dict(row), now)

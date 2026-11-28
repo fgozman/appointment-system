@@ -3,7 +3,8 @@
 # Keycloak imports the realm files on first start (admin console: http://localhost:8080,
 # admin / admin, local only). Re-apply changed realm files with:
 #   docker compose --profile config run --rm keycloak-config
-# Langfuse and mailpit join in Phase 9.
+# Optional: Langfuse (traces, `--profile langfuse`, http://localhost:3000) and mailpit
+# (`--profile mail`, http://localhost:8025). All credentials below are local-only.
 name: appointments-dev
 
 services:
@@ -105,6 +106,160 @@ services:
       start_period: 20s
     restart: unless-stopped
 
+  # --- Langfuse v3 (Phase 9, SPEC 15 T-P9-06): docker compose --profile langfuse up -d -------
+  # Sign in at http://localhost:3000 as dev@example.eu / langfuse-local; the API exports
+  # traces with LANGFUSE_HOST=http://localhost:3000, LANGFUSE_PUBLIC_KEY=pk-lf-local,
+  # LANGFUSE_SECRET_KEY=sk-lf-local. Production runs it on the ops VM (compose.ops.yml).
+  langfuse-web:
+    image: langfuse/langfuse:3.227.1@sha256:314f4d79d6761299e4299dc646943f01bfabbc1daff286ab818245549aa5e9d6
+    profiles: ["langfuse"]
+    depends_on: &langfuse-depends
+      langfuse-postgres: {condition: service_healthy}
+      langfuse-clickhouse: {condition: service_healthy}
+      langfuse-valkey: {condition: service_healthy}
+      langfuse-minio: {condition: service_healthy}
+    environment:
+      <<: &langfuse-env
+        DATABASE_URL: postgresql://langfuse:langfuse@langfuse-postgres:5432/langfuse
+        NEXTAUTH_URL: http://localhost:${LANGFUSE_PORT:-3000}
+        NEXTAUTH_SECRET: local-only-nextauth-secret
+        SALT: local-only-salt
+        ENCRYPTION_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
+        HOSTNAME: 0.0.0.0
+        TELEMETRY_ENABLED: "false"
+        CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
+        CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+        CLICKHOUSE_USER: clickhouse
+        CLICKHOUSE_PASSWORD: clickhouse
+        CLICKHOUSE_CLUSTER_ENABLED: "false"
+        REDIS_CONNECTION_STRING: redis://langfuse-valkey:6379
+        LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+        LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+        LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
+        LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: miniosecret
+        LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+        LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+        LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+        LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+        LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+        LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: minio
+        LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: miniosecret
+        LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+        LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+        LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+        LANGFUSE_INGESTION_QUEUE_DELAY_MS: "1"
+        LANGFUSE_INGESTION_CLICKHOUSE_WRITE_INTERVAL_MS: "500"
+      LANGFUSE_INIT_ORG_ID: appointments-local
+      LANGFUSE_INIT_ORG_NAME: Appointments (local)
+      LANGFUSE_INIT_PROJECT_ID: appointments-local
+      LANGFUSE_INIT_PROJECT_NAME: appointments
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: pk-lf-local
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: sk-lf-local
+      LANGFUSE_INIT_USER_EMAIL: dev@example.eu
+      LANGFUSE_INIT_USER_NAME: Developer
+      LANGFUSE_INIT_USER_PASSWORD: langfuse-local
+    ports:
+      - "127.0.0.1:${LANGFUSE_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/api/public/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  langfuse-worker:
+    image: langfuse/langfuse-worker:3.227.1@sha256:02c87eda9a9c6be5b3bf9a78041db86f06bad568d9dd434be3b3c1159f8d0579
+    profiles: ["langfuse"]
+    depends_on: *langfuse-depends
+    environment: *langfuse-env
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3030/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  langfuse-postgres:
+    image: postgres:16.10-alpine@sha256:029660641a0cfc575b14f336ba448fb8a75fd595d42e1fa316b9fb4378742297
+    profiles: ["langfuse"]
+    environment:
+      POSTGRES_DB: langfuse
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: langfuse
+    volumes:
+      - langfuse-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  langfuse-clickhouse:
+    image: clickhouse/clickhouse-server:26.3.73-alpine@sha256:55b96931b283fcdec16a672429b313b87f82bb8d6b980585172165e4419ad7cb
+    profiles: ["langfuse"]
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: clickhouse
+    volumes:
+      - langfuse-clickhouse-data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8123/ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  langfuse-valkey:
+    image: valkey/valkey:8.1.12-alpine@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc
+    profiles: ["langfuse"]
+    command: ["valkey-server", "--maxmemory-policy", "noeviction"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  langfuse-minio:
+    # Blob storage for Langfuse events (local only; production uses the EU bucket). The
+    # publisher ships only `latest`, so the image is pinned by digest alone.
+    image: cgr.dev/chainguard/minio@sha256:37919418497f2f8ac6ef5c18760fcd01d1c8f2d17d36723fae0cb2fae67d8093
+    profiles: ["langfuse"]
+    entrypoint: sh
+    command: ["-c", "mkdir -p /data/langfuse && exec minio server --address :9000 /data"]
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: miniosecret
+    volumes:
+      - langfuse-minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # --- mailpit: catches local email (Keycloak invitations, Brevo stand-in) -----------------
+  mailpit:
+    image: axllent/mailpit:v1.34.0@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
+    profiles: ["mail"]
+    ports:
+      - "127.0.0.1:8025:8025"  # web UI; SMTP on mailpit:1025 inside the network
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
 volumes:
   postgres-data:
   keycloak-data:
+  langfuse-postgres-data:
+  langfuse-clickhouse-data:
+  langfuse-minio-data:

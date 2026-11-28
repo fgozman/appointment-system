@@ -7,11 +7,23 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from typing import Protocol
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from appointments.observability.metrics import DUE_LAG
 from appointments.worker.jobs import JOBS, Job, WorkerDeps
 
 log = logging.getLogger(__name__)
+
+# Oldest due row not yet handled, per alerting job (`JobLag`, DEPLOYMENT.md 13.2).
+_OLDEST_DUE = {
+    "reminders": "SELECT min(send_at) FROM reminders WHERE status = 'pending' AND send_at <= :now",
+    "waitlist_offers": (
+        "SELECT min(coalesce(send_after, created_at)) FROM notifications "
+        "WHERE template_key = 'waitlist_offer' AND status = 'queued' "
+        "AND coalesce(send_after, created_at) <= :now"
+    ),
+}
 
 
 class JobsDatabase(Protocol):
@@ -65,7 +77,22 @@ class Worker:
                     break
                 counts[name] += 1
             self.record(name, counts[name])
+        try:
+            await self.measure_lag()
+        except Exception:
+            log.exception("lag measurement failed")
         return counts
+
+    async def measure_lag(self) -> dict[str, float]:
+        """Seconds since the oldest still-due reminder and waitlist offer were due."""
+        now = self._deps.clock.now()
+        lag: dict[str, float] = {}
+        async with self._database.jobs() as conn:
+            for queue, query in _OLDEST_DUE.items():
+                oldest = await conn.scalar(text(query), {"now": now})
+                lag[queue] = 0.0 if oldest is None else (now - oldest).total_seconds()
+                DUE_LAG.set(lag[queue], queue=queue)
+        return lag
 
     def record(self, job: str, rows: int) -> None:
         self.totals[job] = self.totals.get(job, 0) + rows

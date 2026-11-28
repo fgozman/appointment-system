@@ -1,0 +1,252 @@
+# Production ops VM (DEPLOYMENT.md 3.2, 9, 13): Langfuse v3 (web, worker, ClickHouse, Valkey;
+# PostgreSQL `langfuse` database on the managed cluster, blobs in the EU bucket
+# langfuse-<env>), Prometheus, Alertmanager, Loki, Grafana, blackbox-exporter,
+# postgres-exporter, node-exporter and Alloy.
+#
+#   OPS_PRIVATE_IP=10.0.0.5 OPS_ENV_FILE=/run/appointments/ops.env \
+#     docker compose -f deploy/compose/compose.ops.yml up -d
+#
+# Secrets: OPS_ENV_FILE is decrypted from deploy/secrets/<env>.sops.yaml onto tmpfs at deploy
+# time (DEPLOYMENT.md 6.3); Alertmanager reads its secrets from /run/appointments/secrets.
+# Only Langfuse (3000, traces from the app VMs), Loki (3100, logs) and Grafana (3001, VPN)
+# listen, on the private interface. Loki's image has no shell: its healthcheck verifies the
+# configuration, and Prometheus scrapes its /metrics for liveness.
+name: appointments-ops
+
+x-service: &service
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: {max-size: 20m, max-file: "5"}
+
+x-secrets: &secrets
+  env_file:
+    - path: ${OPS_ENV_FILE:-/run/appointments/ops.env}
+
+x-langfuse-env: &langfuse-env
+  # Non-secret settings; DATABASE_URL, CLICKHOUSE_PASSWORD, REDIS_AUTH, SALT,
+  # ENCRYPTION_KEY, NEXTAUTH_SECRET, the S3 keys and AUTH_KEYCLOAK_CLIENT_SECRET come
+  # from the env file.
+  NEXTAUTH_URL: https://langfuse.example.eu
+  HOSTNAME: 0.0.0.0
+  TELEMETRY_ENABLED: "false"
+  CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+  CLICKHOUSE_URL: http://clickhouse:8123
+  CLICKHOUSE_USER: langfuse
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  REDIS_HOST: valkey
+  REDIS_PORT: "6379"
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse-production
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: eu-central
+  LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+  LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse-production
+  LANGFUSE_S3_MEDIA_UPLOAD_REGION: eu-central
+  LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+
+services:
+  langfuse-web:
+    <<: [*service, *secrets]
+    image: langfuse/langfuse:3.227.1@sha256:314f4d79d6761299e4299dc646943f01bfabbc1daff286ab818245549aa5e9d6
+    depends_on:
+      clickhouse: {condition: service_healthy}
+      valkey: {condition: service_healthy}
+    environment:
+      <<: *langfuse-env
+      # People sign in through the Keycloak platform realm (MFA); no local accounts.
+      AUTH_KEYCLOAK_ISSUER: https://auth.example.eu/realms/platform
+      AUTH_KEYCLOAK_CLIENT_ID: langfuse
+      AUTH_DISABLE_USERNAME_PASSWORD: "true"
+      AUTH_DISABLE_SIGNUP: "true"
+    ports:
+      - "${OPS_PRIVATE_IP:?set OPS_PRIVATE_IP}:3000:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/api/public/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    deploy: {resources: {limits: {cpus: "1", memory: 2g}}}
+
+  langfuse-worker:
+    <<: [*service, *secrets]
+    image: langfuse/langfuse-worker:3.227.1@sha256:02c87eda9a9c6be5b3bf9a78041db86f06bad568d9dd434be3b3c1159f8d0579
+    depends_on:
+      clickhouse: {condition: service_healthy}
+      valkey: {condition: service_healthy}
+    environment: *langfuse-env
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3030/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    deploy: {resources: {limits: {cpus: "1", memory: 2g}}}
+
+  clickhouse:
+    <<: [*service, *secrets]
+    image: clickhouse/clickhouse-server:26.3.73-alpine@sha256:55b96931b283fcdec16a672429b313b87f82bb8d6b980585172165e4419ad7cb
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: langfuse
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - clickhouse-logs:/var/log/clickhouse-server
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8123/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy: {resources: {limits: {cpus: "2", memory: 4g}}}
+
+  valkey:
+    <<: [*service, *secrets]
+    image: valkey/valkey:8.1.12-alpine@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc
+    command: ["sh", "-c", "exec valkey-server --requirepass \"$$REDIS_AUTH\" --maxmemory-policy noeviction"]
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli --no-auth-warning -a \"$$REDIS_AUTH\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy: {resources: {limits: {cpus: "0.25", memory: 512m}}}
+
+  prometheus:
+    <<: *service
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+    volumes:
+      - ../observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9090/-/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    deploy: {resources: {limits: {cpus: "1", memory: 2g}}}
+
+  alertmanager:
+    <<: *service
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ../observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - /run/appointments/secrets:/run/secrets:ro
+      - alertmanager-data:/alertmanager
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9093/-/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    deploy: {resources: {limits: {cpus: "0.5", memory: 1g}}}
+
+  loki:
+    <<: [*service, *secrets]
+    image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
+    command: ["-config.file=/etc/loki/loki.yml", "-config.expand-env=true"]
+    volumes:
+      - ../observability/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+    ports:
+      - "${OPS_PRIVATE_IP:?set OPS_PRIVATE_IP}:3100:3100"
+    healthcheck:
+      test: ["CMD", "/usr/bin/loki", "-config.file=/etc/loki/loki.yml", "-config.expand-env=true", "-verify-config"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+    deploy: {resources: {limits: {cpus: "1", memory: 2g}}}
+
+  grafana:
+    <<: [*service, *secrets]
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    environment:
+      GF_SERVER_ROOT_URL: https://grafana.example.eu
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ../observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../observability/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "${OPS_PRIVATE_IP:?set OPS_PRIVATE_IP}:3001:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    deploy: {resources: {limits: {cpus: "0.5", memory: 1g}}}
+
+  blackbox-exporter:
+    <<: *service
+    image: prom/blackbox-exporter:v0.29.1@sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13
+    command: ["--config.file=/etc/blackbox/blackbox.yml"]
+    volumes:
+      - ../observability/blackbox.yml:/etc/blackbox/blackbox.yml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9115/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    deploy: {resources: {limits: {cpus: "0.25", memory: 256m}}}
+
+  postgres-exporter:
+    # DATA_SOURCE_NAME (app_readonly over TLS to the managed cluster) comes from the env file.
+    <<: [*service, *secrets]
+    image: prometheuscommunity/postgres-exporter:v0.21.1@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9187/metrics"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    deploy: {resources: {limits: {cpus: "0.25", memory: 256m}}}
+
+  node-exporter:
+    <<: *service
+    image: prom/node-exporter:v1.10.2@sha256:3ac34ce007accad95afed72149e0d2b927b7e42fd1c866149b945b84737c62c3
+    command: ["--path.rootfs=/host", "--web.listen-address=:9101"]
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9101/metrics"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    deploy: {resources: {limits: {cpus: "0.25", memory: 128m}}}
+
+  alloy:
+    <<: *service
+    image: grafana/alloy:v1.12.2@sha256:f94b1c82957accb77cd11385fd5e3600758ef1b1ab79557c97319ad28590735a
+    command: ["run", "--server.http.listen-addr=127.0.0.1:12345", "/etc/alloy/config.alloy"]
+    environment:
+      LOKI_PUSH_URL: http://loki:3100/loki/api/v1/push
+    volumes:
+      - ../observability/alloy.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/12345 &&
+          printf 'GET /-/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q '200 OK' <&3
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    deploy: {resources: {limits: {cpus: "0.25", memory: 256m}}}
+
+volumes:
+  clickhouse-data:
+  clickhouse-logs:
+  prometheus-data:
+  alertmanager-data:
+  loki-data:
+  grafana-data:

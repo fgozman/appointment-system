@@ -1,0 +1,372 @@
+# Unit tests for alerts.yml (T-D-15): one firing and one quiet case per alert of
+# DEPLOYMENT.md 13.2. Run: promtool test rules deploy/observability/alerts_test.yml
+rule_files:
+- alerts.yml
+evaluation_interval: 1m
+tests:
+- interval: 1m
+  input_series:
+  - series: probe_success{job="probe_api_ready",instance="https://api.example.eu/ready"}
+    values: '0x10'
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: ApiDown
+    exp_alerts:
+    - exp_labels:
+        severity: page
+      exp_annotations:
+        summary: The API /ready probe has been failing for 2 minutes.
+        runbook: docs/runbooks/R-08-break-glass-and-incidents.md
+- interval: 1m
+  input_series:
+  - series: probe_success{job="probe_api_ready",instance="https://api.example.eu/ready"}
+    values: 1x10
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: ApiDown
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: appointments_http_requests_total{method="GET",route="/v1/availability",status="200"}
+    values: 0+100x20
+  - series: appointments_http_requests_total{method="POST",route="/v1/appointments",status="500"}
+    values: 0+2x20
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: ApiErrorRate
+    exp_alerts:
+    - exp_labels:
+        severity: page
+      exp_annotations:
+        summary: More than 1% of API requests failed with 5xx for 5 minutes.
+        runbook: docs/runbooks/R-03-release-and-rollback.md
+- interval: 1m
+  input_series:
+  - series: appointments_http_requests_total{method="GET",route="/v1/availability",status="200"}
+    values: 0+100x20
+  - series: appointments_http_requests_total{method="POST",route="/v1/appointments",status="500"}
+    values: 0+0x20
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: ApiErrorRate
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: appointments_http_request_duration_seconds_bucket{method="GET",route="/v1/availability",le="0.1"}
+    values: 0+0x30
+  - series: appointments_http_request_duration_seconds_bucket{method="GET",route="/v1/availability",le="0.3"}
+    values: 0+0x30
+  - series: appointments_http_request_duration_seconds_bucket{method="GET",route="/v1/availability",le="0.5"}
+    values: 0+10x30
+  - series: appointments_http_request_duration_seconds_bucket{method="GET",route="/v1/availability",le="+Inf"}
+    values: 0+10x30
+  alert_rule_test:
+  - eval_time: 25m
+    alertname: ApiLatency
+    exp_alerts:
+    - exp_labels:
+        severity: ticket
+      exp_annotations:
+        summary: API p95 latency is above the SPEC 13 targets for 10 minutes.
+        runbook: docs/runbooks/R-03-release-and-rollback.md
+- interval: 1m
+  input_series:
+  - series: appointments_http_request_duration_seconds_bucket{method="GET",route="/v1/availability",le="0.1"}
+    values: 0+10x30
+  - series: appointments_http_request_duration_seconds_bucket{method="GET",route="/v1/availability",le="0.3"}
+    values: 0+10x30
+  - series: appointments_http_request_duration_seconds_bucket{method="GET",route="/v1/availability",le="0.5"}
+    values: 0+10x30
+  - series: appointments_http_request_duration_seconds_bucket{method="GET",route="/v1/availability",le="+Inf"}
+    values: 0+10x30
+  alert_rule_test:
+  - eval_time: 25m
+    alertname: ApiLatency
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: appointments_worker_due_lag_seconds{queue="reminders",job="worker",instance="app-vm-1:9100"}
+    values: 300x10
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: JobLag
+    exp_alerts:
+    - exp_labels:
+        queue: reminders
+        severity: page
+      exp_annotations:
+        summary: Due reminders or waitlist offers are waiting more than 2 minutes.
+        runbook: docs/runbooks/R-06-dead-letters-and-notification-failures.md
+- interval: 1m
+  input_series:
+  - series: appointments_worker_due_lag_seconds{queue="reminders",job="worker",instance="app-vm-1:9100"}
+    values: 30x10
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: JobLag
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: appointments_notifications_total{channel="sms",status="sent"}
+    values: 0+19x40
+  - series: appointments_notifications_total{channel="sms",status="failed"}
+    values: 0+2x40
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: NotificationFailures
+    exp_alerts:
+    - exp_labels:
+        channel: sms
+        severity: ticket
+      exp_annotations:
+        summary: More than 5% of notification sends failed on a channel for 15 minutes.
+        runbook: docs/runbooks/R-06-dead-letters-and-notification-failures.md
+- interval: 1m
+  input_series:
+  - series: appointments_notifications_total{channel="sms",status="sent"}
+    values: 0+19x40
+  - series: appointments_notifications_total{channel="sms",status="failed"}
+    values: 0+1x40
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: NotificationFailures
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: appointments_webhook_dead_letters_total
+    values: 0 0 0 1 1 1 1 1
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: WebhookDeadLetters
+    exp_alerts:
+    - exp_labels:
+        severity: ticket
+      exp_annotations:
+        summary: Webhook deliveries were dead-lettered.
+        runbook: docs/runbooks/R-06-dead-letters-and-notification-failures.md
+- interval: 1m
+  input_series:
+  - series: appointments_webhook_dead_letters_total
+    values: 1x10
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: WebhookDeadLetters
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: appointments_model_calls_total{node="understand_message",outcome="ok"}
+    values: 0+60x30
+  - series: appointments_model_calls_total{node="understand_message",outcome="unavailable"}
+    values: 0+6x30
+  alert_rule_test:
+  - eval_time: 25m
+    alertname: ModelErrors
+    exp_alerts:
+    - exp_labels:
+        severity: ticket
+      exp_annotations:
+        summary: Model calls fail more than 5%, or the escalation rate doubled.
+        runbook: docs/runbooks/R-08-break-glass-and-incidents.md
+- interval: 1m
+  input_series:
+  - series: appointments_model_calls_total{node="understand_message",outcome="ok"}
+    values: 0+60x30
+  - series: appointments_model_calls_total{node="understand_message",outcome="unavailable"}
+    values: 0+1x30
+  alert_rule_test:
+  - eval_time: 25m
+    alertname: ModelErrors
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: up{job="keycloak",instance="kc1:9000"}
+    values: 1x10
+  - series: up{job="keycloak",instance="kc2:9000"}
+    values: '0x10'
+  - series: probe_success{job="probe_keycloak_ready",instance="kc1"}
+    values: 1x10
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: KeycloakDown
+    exp_alerts:
+    - exp_labels:
+        severity: page
+      exp_annotations:
+        summary: A Keycloak node is not ready, or the cluster health check fails.
+        runbook: docs/runbooks/R-09-keycloak-upgrade.md
+- interval: 1m
+  input_series:
+  - series: up{job="keycloak",instance="kc1:9000"}
+    values: 1x10
+  - series: up{job="keycloak",instance="kc2:9000"}
+    values: 1x10
+  - series: probe_success{job="probe_keycloak_ready",instance="kc1"}
+    values: 1x10
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: KeycloakDown
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: keycloak_user_events_total{event="login",error="invalid_user_credentials",realm="customers"}
+    values: 0+1x3000 3000+120x30
+  alert_rule_test:
+  - eval_time: 3031m
+    alertname: KeycloakLoginErrors
+    exp_alerts:
+    - exp_labels:
+        severity: ticket
+      exp_annotations:
+        summary: Keycloak login errors spiked above three times the baseline.
+        runbook: docs/runbooks/R-08-break-glass-and-incidents.md
+- interval: 1m
+  input_series:
+  - series: keycloak_user_events_total{event="login",error="invalid_user_credentials",realm="customers"}
+    values: 0+1x3000 3000+120x30
+  alert_rule_test:
+  - eval_time: 3000m
+    alertname: KeycloakLoginErrors
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: pg_stat_activity_count{state="active"}
+    values: 85x10
+  - series: pg_settings_max_connections
+    values: 100x10
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: DbConnections
+    exp_alerts:
+    - exp_labels:
+        severity: ticket
+      exp_annotations:
+        summary: PostgreSQL connections are above 80% of max_connections.
+        runbook: docs/runbooks/R-08-break-glass-and-incidents.md
+- interval: 1m
+  input_series:
+  - series: pg_stat_activity_count{state="active"}
+    values: 50x10
+  - series: pg_settings_max_connections
+    values: 100x10
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: DbConnections
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: pg_replication_lag_seconds{instance="standby"}
+    values: 120x10
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: DbReplicationLag
+    exp_alerts:
+    - exp_labels:
+        severity: page
+      exp_annotations:
+        summary: The PostgreSQL standby lags more than 60 seconds.
+        runbook: docs/runbooks/R-04-point-in-time-restore.md
+- interval: 1m
+  input_series:
+  - series: pg_replication_lag_seconds{instance="standby"}
+    values: 5x10
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: DbReplicationLag
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: backup_last_success_timestamp_seconds{kind="base"}
+    values: '0x1800'
+  - series: pg_stat_archiver_last_archive_age
+    values: 10x1800
+  alert_rule_test:
+  - eval_time: 28h
+    alertname: BackupMissing
+    exp_alerts:
+    - exp_labels:
+        severity: page
+      exp_annotations:
+        summary: No base backup in 26 hours, or a WAL archive gap over 10 minutes.
+        runbook: docs/runbooks/R-04-point-in-time-restore.md
+- interval: 1m
+  input_series:
+  - series: backup_last_success_timestamp_seconds{kind="base"}
+    values: '0x1800'
+  - series: pg_stat_archiver_last_archive_age
+    values: 10x1800
+  alert_rule_test:
+  - eval_time: 2h
+    alertname: BackupMissing
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: node_filesystem_avail_bytes{instance="ops-vm:9101",mountpoint="/",fstype="ext4"}
+    values: 10x20
+  - series: node_filesystem_size_bytes{instance="ops-vm:9101",mountpoint="/",fstype="ext4"}
+    values: 100x20
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: DiskSpace
+    exp_alerts:
+    - exp_labels:
+        instance: ops-vm:9101
+        mountpoint: /
+        severity: ticket
+      exp_annotations:
+        summary: A volume is more than 80% full.
+        runbook: docs/runbooks/R-08-break-glass-and-incidents.md
+- interval: 1m
+  input_series:
+  - series: node_filesystem_avail_bytes{instance="ops-vm:9101",mountpoint="/",fstype="ext4"}
+    values: 50x20
+  - series: node_filesystem_size_bytes{instance="ops-vm:9101",mountpoint="/",fstype="ext4"}
+    values: 100x20
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: DiskSpace
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: probe_ssl_earliest_cert_expiry{job="probe_certificates",instance="https://api.example.eu"}
+    values: 432000x150
+  alert_rule_test:
+  - eval_time: 2h
+    alertname: CertExpiry
+    exp_alerts:
+    - exp_labels:
+        instance: https://api.example.eu
+        severity: ticket
+      exp_annotations:
+        summary: A TLS certificate expires in less than 14 days.
+        runbook: docs/runbooks/R-01-first-deployment.md
+- interval: 1m
+  input_series:
+  - series: probe_ssl_earliest_cert_expiry{job="probe_certificates",instance="https://api.example.eu"}
+    values: 8640000x150
+  alert_rule_test:
+  - eval_time: 2h
+    alertname: CertExpiry
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: pg_stat_archiver_last_archive_age
+    values: 10x60
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: BackupMissing
+    exp_alerts: &id001
+    - exp_labels:
+        severity: page
+      exp_annotations:
+        summary: No base backup in 26 hours, or a WAL archive gap over 10 minutes.
+        runbook: docs/runbooks/R-04-point-in-time-restore.md
+- interval: 1m
+  input_series:
+  - series: backup_last_success_timestamp_seconds{kind="base"}
+    values: '0x60'
+  - series: pg_stat_archiver_last_archive_age
+    values: 900x60
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: BackupMissing
+    exp_alerts: *id001

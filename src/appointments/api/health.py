@@ -1,9 +1,10 @@
 from typing import Literal
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
+from appointments.observability import metrics
 from appointments.services.readiness import NotReady, check_readiness
 
 router = APIRouter(tags=["operations"])
@@ -37,3 +38,9 @@ async def ready(request: Request) -> HealthStatus | JSONResponse:
         return HealthStatus(status="ok")
     body = NotReadyStatus(status="not_ready", reason=reason)
     return JSONResponse(body.model_dump(mode="json"), status_code=503)
+
+
+@router.get("/metrics", include_in_schema=False)
+async def prometheus_metrics() -> PlainTextResponse:
+    """Prometheus metrics (DEPLOYMENT.md 13.1); private, never routed by the edge."""
+    return PlainTextResponse(metrics.REGISTRY.render(), media_type="text/plain; version=0.0.4")

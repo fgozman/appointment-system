@@ -1,8 +1,11 @@
 """The worker's `/metrics` (DEPLOYMENT.md 3.2: port 9100, private; the container
-healthcheck calls it). Plain Prometheus text, served without extra dependencies."""
+healthcheck calls it). Plain Prometheus text, served without extra dependencies: rows and
+failures per job, then the process registry (notification sends, dead letters, due lag)."""
 
 import asyncio
 from typing import Protocol
+
+from appointments.observability.metrics import REGISTRY
 
 
 class Counted(Protocol):
@@ -25,7 +28,7 @@ def render(worker: Counted) -> str:
             for j, n in sorted(worker.failures.items())
         ),
     ]
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n" + REGISTRY.render()
 
 
 class MetricsServer:

@@ -110,6 +110,7 @@ def test_T_P2_44_platform_realm_requires_mfa_for_every_user() -> None:
     assert {c["clientId"] for c in _people_clients(realm)} == {
         "platform-console",
         "appointments-cli",
+        "langfuse",  # DEPLOYMENT.md 9: platform admins sign in to Langfuse (Phase 9)
     }
 
 

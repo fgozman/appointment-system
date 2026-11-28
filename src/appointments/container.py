@@ -25,6 +25,7 @@ from appointments.conversation.graph import build_graph
 from appointments.conversation.registry import ModelRegistry
 from appointments.crypto import SecretBox
 from appointments.db.database import Database, EngineDatabase
+from appointments.observability.model_metrics import MeteredModels
 from appointments.observability.tracing import NO_OP_TRACER, TRACER_NAME
 from appointments.ports.chat_model import ChatModelFactory
 from appointments.ports.clock import Clock
@@ -104,7 +105,9 @@ def build_services(
     )
     messaging = overrides.messaging or build_messaging(settings, http, clock)
     waitlist = overrides.waitlist or Waitlist(clock, random, notices)
-    chat_models = overrides.chat_models or RegistryChatModelFactory(ModelRegistry(database, clock))
+    chat_models = MeteredModels(
+        overrides.chat_models or RegistryChatModelFactory(ModelRegistry(database, clock))
+    )
     detector = overrides.language_detector or LinguaLanguageDetector()
     provider = overrides.tracer_provider
     tracer = provider.get_tracer(TRACER_NAME) if provider is not None else NO_OP_TRACER

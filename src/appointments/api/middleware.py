@@ -8,6 +8,7 @@ from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from appointments.api.errors import internal_error_response
+from appointments.observability import metrics
 from appointments.observability.context import request_id_var
 
 REQUEST_ID_HEADER = "X-Request-ID"
@@ -52,16 +53,30 @@ class RequestContextMiddleware:
                 raise
             await internal_error_response(request)(scope, receive, send_with_request_id)
         finally:
+            elapsed = time.perf_counter() - started
             logger.info(
                 "request completed",
                 extra={
                     "method": request.method,
                     "path": request.url.path,
                     "status": status,
-                    "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                    "duration_ms": round(elapsed * 1000, 1),
                 },
             )
+            _record(request.method, _route(scope), status, elapsed)
             request_id_var.reset(token)
+
+
+def _route(scope: Scope) -> str:
+    """The matched route template (`/v1/appointments/{appointment_id}`), never the raw path."""
+    route = scope.get("route")
+    path = getattr(route, "path", None)
+    return path if isinstance(path, str) else "unmatched"
+
+
+def _record(method: str, route: str, status: int, seconds: float) -> None:
+    metrics.HTTP_REQUESTS.inc(method=method, route=route, status=str(status))
+    metrics.HTTP_DURATION.observe(seconds, method=method, route=route)
 
 
 def _request_id(incoming: str | None) -> str:

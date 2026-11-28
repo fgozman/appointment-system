@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from appointments.crypto import SecretBox
 from appointments.db.models import Company, WebhookDelivery, WebhookEndpoint
 from appointments.errors import AppError, not_found
+from appointments.observability import metrics
 from appointments.ports.webhooks import WebhookSender, WebhookSendError
 from appointments.services import notifications
 
@@ -159,6 +160,7 @@ async def deliver(
     elif attempts >= MAX_ATTEMPTS:
         changes = {"status": "dead", "last_error": error, "next_attempt_at": None}
         log.warning("webhook dead-lettered", extra={"delivery_id": str(row["id"])})
+        metrics.WEBHOOK_DEAD_LETTERS.inc()
     else:
         changes = {
             "status": "retrying",

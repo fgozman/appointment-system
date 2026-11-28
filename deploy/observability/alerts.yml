@@ -1,0 +1,172 @@
+# Alert rules of DEPLOYMENT.md 13.2, unit-tested by alerts_test.yml (`promtool test rules`,
+# T-D-15). Alertmanager routes `page` to on-call chat and email, `ticket` to email.
+# Application metrics: API and worker /metrics (src/appointments/observability/metrics.py).
+# Probes: blackbox-exporter jobs probe_* (prometheus.yml). Database: postgres-exporter.
+# `backup_last_success_timestamp_seconds` is pushed by the backup job (Phase 10, DEPLOYMENT 14).
+groups:
+  - name: api
+    rules:
+      - alert: ApiDown
+        expr: max(probe_success{job="probe_api_ready"}) == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: The API /ready probe has been failing for 2 minutes.
+          runbook: docs/runbooks/R-08-break-glass-and-incidents.md
+
+      - alert: ApiErrorRate
+        expr: |
+          sum(rate(appointments_http_requests_total{status=~"5.."}[5m]))
+            / sum(rate(appointments_http_requests_total[5m])) > 0.01
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: More than 1% of API requests failed with 5xx for 5 minutes.
+          runbook: docs/runbooks/R-03-release-and-rollback.md
+
+      - alert: ApiLatency
+        # SPEC 13: reads (services, availability) p95 < 300 ms; booking commit < 1 s.
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(appointments_http_request_duration_seconds_bucket{method="GET", route=~"/v1/(availability|stay-availability|services|services/\\{service_id\\})"}[5m]))) > 0.3
+          or
+          histogram_quantile(0.95, sum by (le) (rate(appointments_http_request_duration_seconds_bucket{method="POST", route="/v1/appointments"}[5m]))) > 1
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: API p95 latency is above the SPEC 13 targets for 10 minutes.
+          runbook: docs/runbooks/R-03-release-and-rollback.md
+
+  - name: jobs
+    rules:
+      - alert: JobLag
+        expr: max by (queue) (appointments_worker_due_lag_seconds{queue=~"reminders|waitlist_offers"}) > 120
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: Due reminders or waitlist offers are waiting more than 2 minutes.
+          runbook: docs/runbooks/R-06-dead-letters-and-notification-failures.md
+
+      - alert: NotificationFailures
+        expr: |
+          sum by (channel) (rate(appointments_notifications_total{status="failed"}[15m]))
+            / sum by (channel) (rate(appointments_notifications_total{status=~"sent|failed"}[15m]))
+            > 0.05
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: More than 5% of notification sends failed on a channel for 15 minutes.
+          runbook: docs/runbooks/R-06-dead-letters-and-notification-failures.md
+
+      - alert: WebhookDeadLetters
+        expr: sum(increase(appointments_webhook_dead_letters_total[10m])) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: Webhook deliveries were dead-lettered.
+          runbook: docs/runbooks/R-06-dead-letters-and-notification-failures.md
+
+      - alert: ModelErrors
+        expr: |
+          (
+            sum(rate(appointments_model_calls_total{outcome!="ok"}[10m]))
+              / sum(rate(appointments_model_calls_total[10m])) > 0.05
+          )
+          or
+          (
+            sum(rate(appointments_model_escalations_total[1h]))
+              / sum(rate(appointments_model_calls_total{node="understand_message"}[1h]))
+            > 2 * (
+              sum(rate(appointments_model_escalations_total[1d] offset 1d))
+                / sum(rate(appointments_model_calls_total{node="understand_message"}[1d] offset 1d))
+            )
+          )
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: Model calls fail more than 5%, or the escalation rate doubled.
+          runbook: docs/runbooks/R-08-break-glass-and-incidents.md
+
+  - name: keycloak
+    rules:
+      - alert: KeycloakDown
+        expr: (min(up{job="keycloak"}) == 0) or (min(probe_success{job="probe_keycloak_ready"}) == 0)
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: A Keycloak node is not ready, or the cluster health check fails.
+          runbook: docs/runbooks/R-09-keycloak-upgrade.md
+
+      - alert: KeycloakLoginErrors
+        # Keycloak runs with --event-metrics-user-enabled; baseline: the same rate a day earlier.
+        expr: |
+          sum(rate(keycloak_user_events_total{event="login", error!=""}[5m]))
+            > 3 * (sum(rate(keycloak_user_events_total{event="login", error!=""}[1d] offset 1d)) or vector(0)) + 0.1
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: Keycloak login errors spiked above three times the baseline.
+          runbook: docs/runbooks/R-08-break-glass-and-incidents.md
+
+  - name: database
+    rules:
+      - alert: DbConnections
+        expr: sum(pg_stat_activity_count) / max(pg_settings_max_connections) > 0.8
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: PostgreSQL connections are above 80% of max_connections.
+          runbook: docs/runbooks/R-08-break-glass-and-incidents.md
+
+      - alert: DbReplicationLag
+        expr: max(pg_replication_lag_seconds) > 60
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: The PostgreSQL standby lags more than 60 seconds.
+          runbook: docs/runbooks/R-04-point-in-time-restore.md
+
+      - alert: BackupMissing
+        expr: |
+          (time() - max(backup_last_success_timestamp_seconds{kind="base"}) > 26 * 3600)
+          or sum(absent(backup_last_success_timestamp_seconds{kind="base"}))
+          or (max(pg_stat_archiver_last_archive_age) > 600)
+        for: 15m
+        labels:
+          severity: page
+        annotations:
+          summary: No base backup in 26 hours, or a WAL archive gap over 10 minutes.
+          runbook: docs/runbooks/R-04-point-in-time-restore.md
+
+  - name: hosts
+    rules:
+      - alert: DiskSpace
+        expr: |
+          max by (instance, mountpoint) (
+            1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+              / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}
+          ) > 0.8
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: A volume is more than 80% full.
+          runbook: docs/runbooks/R-08-break-glass-and-incidents.md
+
+      - alert: CertExpiry
+        expr: min by (instance) (probe_ssl_earliest_cert_expiry{job="probe_certificates"} - time()) < 14 * 86400
+        for: 1h
+        labels:
+          severity: ticket
+        annotations:
+          summary: A TLS certificate expires in less than 14 days.
+          runbook: docs/runbooks/R-01-first-deployment.md

@@ -1,5 +1,7 @@
 """T-D-04: database roles are created by migrations (DEPLOYMENT.md 7.2, 11)."""
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -120,3 +122,38 @@ async def test_T_D_04_no_role_can_change_the_migration_version(
     with pytest.raises(DBAPIError, match="permission denied"):
         async with db_connection.begin_nested():
             await db_connection.execute(text("UPDATE alembic_version SET version_num = 'x'"))
+
+
+async def test_T_D_11_app_readonly_sees_reminder_counts_only(
+    db_connection: AsyncConnection,
+) -> None:
+    """The smoke suite checks reminders through a non-personal view (DEPLOYMENT.md 7.2)."""
+    from tests.integration import factories
+
+    company = await factories.create_company(db_connection)
+    service = await factories.create_service(db_connection, company)
+    resource = await factories.create_resource(db_connection, company)
+    client = await factories.create_client(db_connection, company)
+    start = datetime(2030, 3, 4, 9, tzinfo=UTC)
+    appointment = await factories.insert_appointment(
+        db_connection, company, service, resource, client, start, start + timedelta(minutes=30)
+    )
+    for offset, status in ((1440, "pending"), (120, "cancelled")):
+        await db_connection.execute(
+            text(
+                "INSERT INTO reminders (company_id, appointment_id, offset_minutes, send_at, "
+                "status) VALUES (:c, :a, :o, now(), CAST(:s AS reminder_status))"
+            ),
+            {"c": company, "a": appointment, "o": offset, "s": status},
+        )
+    await db_connection.execute(text("SET LOCAL ROLE app_readonly"))
+    columns = await db_connection.execute(
+        text("SELECT * FROM reminder_counts WHERE appointment_id = :a"), {"a": appointment}
+    )
+    assert list(columns.keys()) == [
+        "appointment_id", "company_id", "reminders", "pending", "sent", "cancelled", "failed",
+    ]  # fmt: skip
+    assert tuple(columns.one())[2:] == (2, 1, 0, 1, 0)
+    with pytest.raises(DBAPIError, match="permission denied"):
+        async with db_connection.begin_nested():
+            await db_connection.execute(text("SELECT * FROM reminders"))

@@ -112,10 +112,18 @@ docker compose --profile worker up -d --build worker   # the worker as a contain
 ```
 
 Jobs per pass: waitlist offer timeouts, idle conversation sessions, expired holds, confirmation deadlines, reminders,
-daily agenda (18:00 company time), waitlist entry expiry, notifications, webhook deliveries.
+daily agenda (18:00 company time), waitlist entry expiry, notifications, webhook deliveries,
+retention (SPEC 14: once per company per local night from 03:00; transcripts, old appointments
+anonymised, waitlist entries, notifications, audit log, security events, inactive clients erased).
 `DATABASE_URL` must connect as `app_jobs` (BYPASSRLS); jobs claim rows with
 `FOR UPDATE SKIP LOCKED` (waitlist offers lock their slot first), so several workers can run at once. Notifications are queued in the
 transaction that causes them (an outbox) and sent by the worker with the fallback of SPEC 9.
+
+## GDPR
+
+`GET /v1/clients/{id}/export` returns everything held about a client; `POST /v1/clients/{id}/erasure`
+erases it at once (future appointments cancelled, history anonymised, personal data deleted) and
+answers the same result when repeated. Both need an `admin` user token (API keys get 403).
 
 ## Provider callbacks
 
@@ -139,7 +147,8 @@ Migration `0005` adds `SECURITY DEFINER` auth lookups (executable only by `app_a
 `0011` lets waitlist offers name their slot and go out without a hold (`waitlist_first` off).
 `0012` orders conversation transcripts (`messages.seq`); `0013` adds the LangGraph checkpoint
 tables in schema `langgraph` (granted to `app_api` and `app_jobs`); `0014` adds the inbound
-conversation lookups (open session, open waitlist offers, client's company by phone).
+conversation lookups (open session, open waitlist offers, client's company by phone); `0015`
+adds `appointments.anonymised_at`, `companies.retention_run_on` and `client_erasures` (GDPR, SPEC 14).
 
 ## Conversation
 

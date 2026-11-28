@@ -16,7 +16,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Text, cast, delete, func, insert, or_, select, text, update
+from sqlalchemy import Text, and_, cast, delete, func, insert, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from appointments.db.models import (
@@ -158,13 +158,17 @@ async def _sessions(conn: AsyncConnection, client_id: uuid.UUID) -> list[dict[st
 
 
 def _notification_of(client: dict[str, Any]) -> Any:
-    """Messages to the client, and staff alerts quoting their contact."""
+    """Messages to the client, and staff alerts quoting their contact, in the client's
+    company only (the retention job runs without RLS)."""
     contacts = [c for c in (client["phone_e164"], client["email"]) if c]
     variables = cast(Notification.variables, Text)
-    return or_(
-        Notification.client_id == client["id"],
-        Notification.recipient.in_(contacts),
-        *(func.strpos(variables, contact) > 0 for contact in contacts),
+    return and_(
+        Notification.company_id == client["company_id"],
+        or_(
+            Notification.client_id == client["id"],
+            Notification.recipient.in_(contacts),
+            *(func.strpos(variables, contact) > 0 for contact in contacts),
+        ),
     )
 
 
@@ -195,7 +199,7 @@ async def erase(
     result["waitlist_entries_deleted"] = await _delete_waitlist(conn, client_id, now, notices)
     sessions = await _session_ids(conn, client_id)
     appointments = await _appointment_ids(conn, client_id)
-    result["appointments_anonymised"] = await _anonymise(
+    result["appointments_anonymised"] = await anonymise(
         conn, Appointment.client_id == client_id, now
     )
     await _clear_inbox(conn, client_id, appointments, sessions)
@@ -271,7 +275,7 @@ async def _appointment_ids(conn: AsyncConnection, client_id: uuid.UUID) -> list[
     return list(found.all())
 
 
-async def _anonymise(conn: AsyncConnection, condition: Any, now: datetime) -> int:
+async def anonymise(conn: AsyncConnection, condition: Any, now: datetime) -> int:
     """Client link, booking data, payment reference and session removed; history kept."""
     return await _delete_rows(
         conn,

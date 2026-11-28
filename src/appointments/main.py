@@ -38,7 +38,7 @@ from appointments.api import (
     webhooks,
 )
 from appointments.api.errors import PROBLEM_RESPONSES, install_error_handlers
-from appointments.api.middleware import RequestContextMiddleware
+from appointments.api.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
 from appointments.api.openapi import install_openapi
 from appointments.config import Settings
 from appointments.container import AppOverrides, build_services
@@ -106,6 +106,8 @@ def create_app(
     install_error_handlers(app)
     install_openapi(app)
     app.add_middleware(RequestContextMiddleware)
+    # Added last, so outermost: the 500 problem written for a crash gets the headers too.
+    app.add_middleware(SecurityHeadersMiddleware)
     app.include_router(health.router)
     for module in (
         me,

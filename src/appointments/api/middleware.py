@@ -67,6 +67,42 @@ class RequestContextMiddleware:
             request_id_var.reset(token)
 
 
+_CREDENTIAL_HEADERS = (b"authorization", b"x-client-token")
+
+
+class SecurityHeadersMiddleware:
+    """Security headers of DEPLOYMENT.md 10 (T-D-09).
+
+    Every response: HSTS, `nosniff`, `no-referrer`. JSON (and problem+json) responses:
+    `Content-Security-Policy: default-src 'none'` (the HTML of `/docs` needs scripts).
+    A request carrying a credential (`Authorization`, `X-Client-Token`), accepted or not,
+    gets `Cache-Control: no-store`.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        authenticated = any(name in _CREDENTIAL_HEADERS for name, _ in scope["headers"])
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+                headers["X-Content-Type-Options"] = "nosniff"
+                headers["Referrer-Policy"] = "no-referrer"
+                if "json" in headers.get("content-type", ""):
+                    headers["Content-Security-Policy"] = "default-src 'none'"
+                if authenticated:
+                    headers["Cache-Control"] = "no-store"
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
 def _route(scope: Scope) -> str:
     """The matched route template (`/v1/appointments/{appointment_id}`), never the raw path."""
     route = scope.get("route")

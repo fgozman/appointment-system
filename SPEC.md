@@ -1005,6 +1005,8 @@ Each phase: write the listed tests first (they fail), then implement until they 
 
 Deliverables: deployment guide (EU hosting), runbook (jobs, dead letters, key rotation), environment variable reference.
 
+**Decisions:** *Security headers (T-D-09):* every API response carries `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`; JSON and problem+json responses also `Content-Security-Policy: default-src 'none'` (the `/docs` HTML does not); a request carrying a credential (`Authorization` or `X-Client-Token`), accepted or rejected, gets `Cache-Control: no-store`. The headers are set by the outermost middleware, so crash 500s carry them too.
+
 ---
 
 ## 16. Traceability: rules → phases

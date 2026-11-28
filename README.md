@@ -223,3 +223,15 @@ dashboards.
 ## Secrets
 
 Only SOPS-encrypted `deploy/secrets/<env>.sops.yaml` files; CI runs gitleaks on the full history.
+
+## Deployment
+
+- [`docs/deployment-guide.md`](docs/deployment-guide.md): EU hosting, topology, releases, operations.
+- [`docs/environment.md`](docs/environment.md): every environment variable (app, compose, scripts, tests).
+- [`docs/runbooks/`](docs/runbooks/README.md): R-01 … R-10, linked from the alerts.
+- Images: `deploy/docker/` (app, keycloak, caddy, backup); compose files: `deploy/compose/`
+  (`compose.app.yml`, `compose.migrate.yml`, `compose.staging.yml`, `compose.ops.yml`,
+  `compose.ops.staging.yml`); per-environment settings: `deploy/env/`.
+- `scripts/deploy.sh release <env> <sha>` deploys a release; `scripts/smoke_test.py` is the
+  smoke suite; `scripts/restore_drill.sh` the restore drill; `deploy/load/baseline.js` the
+  k6 load test; `deploy/vm/bootstrap.sh` prepares a VM.

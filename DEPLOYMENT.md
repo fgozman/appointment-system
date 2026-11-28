@@ -448,12 +448,23 @@ deploy/
 │   ├── grafana/provisioning/    # datasources and dashboard provider
 │   └── dashboards/*.json
 ├── secrets/                     # *.sops.yaml per environment
-└── vm/                          # VM bootstrap and hardening scripts
-.github/workflows/               # ci.yml, nightly.yml, release.yml, deploy.yml
+├── env/                         # non-secret settings per environment (staging.env, production.env)
+├── postgres/                    # init-staging.sh, provision_roles.sh (role logins)
+├── backup/backup.sh             # daily logical backup (backup image)
+├── security/trivyignore.yaml    # expiring Trivy exceptions (T-D-02)
+├── load/baseline.js             # k6 load test (T-P10-02)
+└── vm/bootstrap.sh              # VM bootstrap and hardening
+.github/workflows/               # ci.yml, nightly.yml, release.yml, deploy.yml, drill.yml
+renovate.json                    # weekly dependency and image updates
 scripts/
+├── deploy.sh                    # release pipeline and rolling restarts (T-D-12)
+├── render_config.py             # per-role env files, realm files, prometheus.yml
 ├── smoke_test.py                # T-D-11
 └── restore_drill.sh             # T-D-10
-docs/runbooks/                   # R-01 … R-10
+docs/
+├── deployment-guide.md          # EU hosting guide
+├── environment.md               # environment variable reference
+└── runbooks/                    # R-01 … R-10
 ```
 
 ---

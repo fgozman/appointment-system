@@ -1,0 +1,20 @@
+# One-shot migrations (DEPLOYMENT.md 11), run on app-vm-1 before new containers start:
+#
+#   docker compose --env-file deploy/env/production.env \
+#     -f deploy/compose/compose.migrate.yml run --rm migrate
+#
+# Connects as app_owner (migrate.env holds only DATABASE_URL; DatabaseSettings). Idempotent:
+# a second run is a no-op (T-D-04).
+name: appointments-migrate
+
+services:
+  migrate:
+    image: ${APP_IMAGE:?set APP_IMAGE to registry/appointments:<sha>@sha256:<digest>}
+    command: ["alembic", "upgrade", "head"]
+    env_file:
+      - path: ${SECRETS_DIR:-/run/appointments}/migrate.env
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"

@@ -29,8 +29,10 @@ SERVICES = {
     "postgres-exporter",
     "node-exporter",
     "alloy",
+    "backup",
 }
 PRIVATE_IP = "10.0.0.5"
+BACKUP_IMAGE = "registry.example.eu/appointments-backup:abc123@sha256:" + "0" * 64
 SECRET_VARIABLES = {
     "DATABASE_URL",
     "CLICKHOUSE_PASSWORD",
@@ -55,6 +57,7 @@ pytestmark = [pytest.mark.docker, requires_docker]
 def services(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     env_file = tmp_path_factory.mktemp("ops") / "ops.env"
     env_file.write_text("")
+    (env_file.parent / "backup.env").write_text("")
     result = json.loads(
         docker(
             "compose",
@@ -64,7 +67,12 @@ def services(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
             "--format",
             "json",
             timeout=60,
-            env={"OPS_ENV_FILE": str(env_file), "OPS_PRIVATE_IP": PRIVATE_IP},
+            env={
+                "OPS_ENV_FILE": str(env_file),
+                "OPS_PRIVATE_IP": PRIVATE_IP,
+                "SECRETS_DIR": str(env_file.parent),
+                "BACKUP_IMAGE": BACKUP_IMAGE,
+            },
         )
     )
     found: dict[str, Any] = result["services"]

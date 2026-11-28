@@ -1,0 +1,78 @@
+# Staging edge (DEPLOYMENT.md 10): the rules the production load balancer applies.
+# api.<domain> → api-1/api-2 (health-checked on /ready, so a draining container leaves
+# the pool); auth.<domain> → keycloak-1/keycloak-2, only /realms/* and /resources/*,
+# never /realms/master. TLS 1.2+ (ACME on staging; CADDY_TLS=internal for a local stack).
+# Per-IP rate limit (caddy-ratelimit, deploy/docker/caddy.Dockerfile) on top of the API's
+# per-key limits; request bodies up to 1 MB. /metrics is never routed.
+{
+	order rate_limit before reverse_proxy
+	servers {
+		protocols h1 h2
+	}
+}
+
+(edge) {
+	tls {$CADDY_TLS:internal} {
+		protocols tls1.2 tls1.3
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+	request_body {
+		max_size 1MB
+	}
+	rate_limit {
+		zone per_ip {
+			key {remote_host}
+			events {$EDGE_RATE_LIMIT_PER_MINUTE:1200}
+			window 1m
+		}
+	}
+	log {
+		output stdout
+		format json
+	}
+}
+
+api.{$DOMAIN} {
+	import edge
+	@metrics path /metrics /metrics/*
+	respond @metrics 404
+	reverse_proxy api-1:8000 api-2:8000 {
+		lb_policy round_robin
+		lb_try_duration 15s
+		lb_try_interval 250ms
+		health_uri /ready
+		health_interval 1s
+		health_timeout 2s
+		health_fails 1
+		health_passes 2
+		fail_duration 10s
+	}
+}
+
+auth.{$DOMAIN} {
+	import edge
+	@master path /realms/master /realms/master/*
+	handle @master {
+		respond 404
+	}
+	@public path /realms/* /resources/*
+	handle @public {
+		reverse_proxy keycloak-1:8080 keycloak-2:8080 {
+			lb_try_duration 15s
+			lb_try_interval 250ms
+			health_uri /health/ready
+			health_port 9000
+			health_interval 2s
+			health_timeout 2s
+			fail_duration 10s
+		}
+	}
+	handle {
+		respond 404
+	}
+}

@@ -112,11 +112,11 @@ Rules: the same image digest moves from staging to production; configuration dif
 | `node-exporter` | pinned | every VM | 1 per VM | small | 9101 | — |
 | PostgreSQL 16 | managed service | provider | primary + standby | start 2 vCPU / 8 GB | 5432 | PITR enabled |
 
-VM baseline: app VMs 4 vCPU / 8 GB each; ops VM 4 vCPU / 16 GB; staging one VM 4 vCPU / 16 GB running everything with one replica each.
+VM baseline: app VMs 4 vCPU / 8 GB each; ops VM 4 vCPU / 16 GB; staging one VM 4 vCPU / 16 GB running everything, with two `api`, two `worker` and two `keycloak` containers (rolling deploys, duplicate-free jobs and Keycloak failover are tested there: T-D-12, T-D-14, T-D-17) and one of everything else.
 
 ### 3.3 Staging and local
 
-- `compose.staging.yml`: every component of 3.2 on one VM, PostgreSQL as a container with a daily dump, Caddy as reverse proxy with automatic TLS for `api.staging.<domain>` and `auth.staging.<domain>`.
+- `compose.staging.yml`: the app tier of 3.2 on one VM (`api-1`, `api-2`, `worker-1`, `worker-2`, `keycloak-1`, `keycloak-2`, one-shot `migrate`, `db-roles` and `keycloak-config`), PostgreSQL as a container, and Caddy (`deploy/docker/caddy.Dockerfile`: stock Caddy plus the `caddy-ratelimit` module for the per-IP limit) as reverse proxy with automatic TLS for `api.staging.<domain>` and `auth.staging.<domain>`; only Caddy publishes ports (80, 443). The ops stack runs on the same VM from `compose.ops.yml` plus `compose.ops.staging.yml` (joins the `appointments-staging` network; its backup job makes the daily dump).
 - `compose.dev.yml`: `postgres`, `keycloak` (`start-dev --import-realm`, embedded dev database in the `keycloak-data` volume, `127.0.0.1:8080`), a one-shot `keycloak-config` service (profile `config`, `adorsys/keycloak-config-cli` pinned, cache off so drift is reverted), a `worker` service (profile `worker`, built from `app.Dockerfile`, `appointments worker`, healthcheck on its `/metrics`, no published ports; locally it connects as the database owner because the roles are `NOLOGIN`), optional `langfuse` stack (profile `langfuse`: web on `127.0.0.1:${LANGFUSE_PORT:-3000}`, worker, its own PostgreSQL, ClickHouse, Valkey and MinIO, unpublished; a project with the local-only keys `pk-lf-local`/`sk-lf-local` is created on first start; MinIO's publisher ships only `latest`, so it is pinned by digest alone) and `mailpit` for emails (profile `mail`, UI on `127.0.0.1:8025`). The API runs on the host with `uvicorn --reload`.
 
 ### 3.4 Kubernetes variant (when needed)
@@ -137,6 +137,7 @@ Firewall rules:
 
 - Internet → load balancer: TCP 443 (and 80 for redirect only).
 - Load balancer → app VMs: 8000 (api) and 8080 (keycloak) on the private network.
+- App VM ↔ app VM: 7800 and 57800 (Keycloak cluster traffic: JGroups data and failure detection; jdbc-ping discovery), private network only.
 - App VMs → PostgreSQL: 5432 private. App VMs → ops-vm: Loki 3100, Langfuse 3000 (traces), Prometheus scrapes inbound from ops-vm.
 - Outbound from app VMs: Twilio, Brevo, the model provider, the container registry, object storage; nothing else.
 - Management ports (Keycloak 9000, `/metrics`) never reachable through the load balancer.
@@ -216,7 +217,7 @@ The app (`api` and `worker`) refuses to start in `production` if: direct Anthrop
 ### 6.3 Secrets handling
 
 - Secrets live in `deploy/secrets/<env>.sops.yaml`, encrypted with SOPS + age. Age private keys exist only on the target VMs and in the CI secret store.
-- Deploy decrypts to a tmpfs-mounted env file readable only by the deploy user; containers read it via `env_file`.
+- Deploy decrypts to tmpfs-mounted env files readable only by the deploy user; containers read them via `env_file`. The SOPS file has one map per role: `common`, `api`, `worker`, `migrate`, `keycloak`, `keycloak_config`, `db_roles`, `postgres` (staging), `backup`, `caddy` and `ops`; `scripts/render_config.py env` writes `common` merged with each role's map to `/run/appointments/<role>.env` (`ops` to `ops.env`), so each container gets only its own secrets (`api`, `worker` and `migrate` each have their own `DATABASE_URL`: `app_api`, `app_jobs`, `app_owner`).
 - Rotation: every secret has an owner and a rotation runbook (R-07); rotate at least yearly and immediately after suspected exposure.
 - CI runs `gitleaks` on every push; a plaintext secret fails the build.
 
@@ -283,7 +284,7 @@ Keycloak and Langfuse each use their own role, limited to their database.
 - **Headers** set by the API (or the edge): `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Content-Security-Policy: default-src 'none'` on JSON responses, `Cache-Control: no-store` on authenticated responses.
 - **TLS:** 1.2 minimum, 1.3 preferred; modern cipher suites only.
 - **Limits:** request body max 1 MB; per-IP rate limit at the edge in addition to the application's per-key limits (SPEC 10.1).
-- **Staging:** Caddy with automatic certificates provides the same rules in `deploy/caddy/Caddyfile`.
+- **Staging:** Caddy with automatic certificates provides the same rules in `deploy/caddy/Caddyfile` (per-IP limit `EDGE_RATE_LIMIT_PER_MINUTE`, default 1200 requests per minute, through the `caddy-ratelimit` module built into `appointments-caddy`; the pool of `api` containers is health-checked on `/ready`, so a draining container leaves it).
 - **Graceful shutdown:** on `SIGTERM` the API's `/ready` returns 503 for 10 s (load balancer drains it), then in-flight requests finish (max 30 s) before exit.
 
 The API exposes two endpoints for this: `/health` (process alive, no dependencies) and `/ready` (database reachable, migrations at head, not draining). `/ready` is added in Phase 0 alongside `/health`. Both are probes, not API errors: `/health` returns 200 `{"status":"ok"}`; `/ready` returns 200 `{"status":"ok"}` or 503 `{"status":"not_ready","reason":"draining"|"database_unreachable"|"migrations_behind"}`. The app wraps the server's `SIGTERM` handler during its lifespan, so draining works with any number of uvicorn workers.
@@ -425,12 +426,15 @@ Each runbook lives in `docs/runbooks/` and is linked from the matching alert.
 deploy/
 ├── docker/
 │   ├── app.Dockerfile
-│   └── keycloak.Dockerfile
+│   ├── keycloak.Dockerfile
+│   ├── caddy.Dockerfile         # staging edge: Caddy + caddy-ratelimit
+│   └── backup.Dockerfile        # pg_dump + rclone (backup job, restore drill)
 ├── compose/
 │   ├── compose.dev.yml
 │   ├── compose.staging.yml
-│   ├── compose.app.yml          # production app VMs: api, worker, keycloak, promtail, node-exporter
-│   ├── compose.ops.yml          # production ops VM: langfuse stack, prometheus, loki, grafana, alertmanager
+│   ├── compose.app.yml          # production app VMs: api, worker, keycloak, alloy, node-exporter
+│   ├── compose.ops.yml          # ops VM: langfuse stack, prometheus, loki, grafana, alertmanager, backup
+│   ├── compose.ops.staging.yml  # staging: ops stack joins the staging network
 │   └── compose.migrate.yml      # one-shot migrate service
 ├── caddy/Caddyfile              # staging and local TLS
 ├── keycloak/                    # realm files (SPEC 10.4)

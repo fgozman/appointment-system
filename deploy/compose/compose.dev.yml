@@ -25,6 +25,7 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
+    deploy: {resources: {limits: {cpus: "1", memory: 1g}}}
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
@@ -52,6 +53,7 @@ services:
       retries: 30
       start_period: 30s
     restart: unless-stopped
+    deploy: {resources: {limits: {cpus: "2", memory: 2g}}}
 
   keycloak-config:
     # One-shot: applies the realm files idempotently (DEPLOYMENT.md 8); never cached, so
@@ -105,6 +107,7 @@ services:
       retries: 3
       start_period: 20s
     restart: unless-stopped
+    deploy: {resources: {limits: {cpus: "0.5", memory: 512m}}}
 
   # --- Langfuse v3 (Phase 9, SPEC 15 T-P9-06): docker compose --profile langfuse up -d -------
   # Sign in at http://localhost:3000 as dev@example.eu / langfuse-local; the API exports
@@ -167,6 +170,7 @@ services:
       retries: 30
       start_period: 30s
     restart: unless-stopped
+    deploy: {resources: {limits: {cpus: "1", memory: 2g}}}
 
   langfuse-worker:
     image: langfuse/langfuse-worker:3.227.1@sha256:02c87eda9a9c6be5b3bf9a78041db86f06bad568d9dd434be3b3c1159f8d0579
@@ -180,6 +184,7 @@ services:
       retries: 30
       start_period: 30s
     restart: unless-stopped
+    deploy: {resources: {limits: {cpus: "1", memory: 2g}}}
 
   langfuse-postgres:
     image: postgres:16.10-alpine@sha256:029660641a0cfc575b14f336ba448fb8a75fd595d42e1fa316b9fb4378742297
@@ -196,6 +201,7 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
+    deploy: {resources: {limits: {cpus: "0.5", memory: 512m}}}
 
   langfuse-clickhouse:
     image: clickhouse/clickhouse-server:26.3.73-alpine@sha256:55b96931b283fcdec16a672429b313b87f82bb8d6b980585172165e4419ad7cb
@@ -213,6 +219,7 @@ services:
       timeout: 5s
       retries: 20
     restart: unless-stopped
+    deploy: {resources: {limits: {cpus: "2", memory: 4g}}}
 
   langfuse-valkey:
     image: valkey/valkey:8.1.12-alpine@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc
@@ -224,6 +231,7 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
+    deploy: {resources: {limits: {cpus: "0.25", memory: 512m}}}
 
   langfuse-minio:
     # Blob storage for Langfuse events (local only; production uses the EU bucket). The
@@ -243,6 +251,7 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+    deploy: {resources: {limits: {cpus: "0.5", memory: 512m}}}
 
   # --- mailpit: catches local email (Keycloak invitations, Brevo stand-in) -----------------
   mailpit:
@@ -256,6 +265,7 @@ services:
       timeout: 3s
       retries: 5
     restart: unless-stopped
+    deploy: {resources: {limits: {cpus: "0.25", memory: 128m}}}
 
 volumes:
   postgres-data:

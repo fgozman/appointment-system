@@ -1,0 +1,22 @@
+# Staging only: the ops stack (compose.ops.yml) on the staging VM joins the staging network,
+# so Prometheus and blackbox reach api-1/api-2, worker-1/worker-2, keycloak-1/keycloak-2
+# (targets rendered by scripts/render_config.py prometheus --env staging) and the backup job
+# dumps the staging PostgreSQL container (BACKUP_KINDS=logical,base: the dump is staging's
+# base backup, DEPLOYMENT.md 14).
+#
+#   docker compose --env-file deploy/env/staging.env -f deploy/compose/compose.ops.yml \
+#     -f deploy/compose/compose.ops.staging.yml up -d
+services:
+  prometheus:
+    networks: [default, staging]
+  blackbox-exporter:
+    networks: [default, staging]
+  backup:
+    networks: [default, staging]
+    environment:
+      BACKUP_KINDS: logical,base
+
+networks:
+  staging:
+    name: appointments-staging
+    external: true

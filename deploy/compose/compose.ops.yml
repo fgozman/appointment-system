@@ -119,7 +119,8 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=30d
     volumes:
-      - ../observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # Rendered per environment (domain, scrape targets): scripts/render_config.py prometheus.
+      - ${PROMETHEUS_CONFIG:-../observability/prometheus.yml}:/etc/prometheus/prometheus.yml:ro
       - ../observability/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus-data:/prometheus
     healthcheck:
@@ -209,7 +210,11 @@ services:
   node-exporter:
     <<: *service
     image: prom/node-exporter:v1.10.2@sha256:3ac34ce007accad95afed72149e0d2b927b7e42fd1c866149b945b84737c62c3
-    command: ["--path.rootfs=/host", "--web.listen-address=:9101"]
+    # The textfile collector publishes backup_last_success_timestamp_seconds (backup job).
+    command:
+      - --path.rootfs=/host
+      - --web.listen-address=:9101
+      - --collector.textfile.directory=/host/var/lib/node_exporter/textfile
     pid: host
     volumes:
       - /:/host:ro,rslave
@@ -242,6 +247,34 @@ services:
       timeout: 5s
       retries: 5
     deploy: {resources: {limits: {cpus: "0.25", memory: 256m}}}
+
+  backup:
+    # Daily pg_dump of `appointments` and `keycloak` to EU object storage, encrypted by an
+    # rclone crypt remote, kept 14 days (DEPLOYMENT.md 14). Connection strings and the
+    # RCLONE_CONFIG_* remote come from backup.env. Writes
+    # backup_last_success_timestamp_seconds{kind} for node-exporter (BackupMissing, 13.2).
+    <<: *service
+    image: ${BACKUP_IMAGE:?set BACKUP_IMAGE to registry/appointments-backup:<sha>@sha256:<digest>}
+    command: ["daily"]
+    env_file:
+      - path: ${SECRETS_DIR:-/run/appointments}/backup.env
+    environment:
+      BACKUP_AT: ${BACKUP_AT:-02:30}
+      BACKUP_KINDS: ${BACKUP_KINDS:-logical}
+      BACKUP_RETENTION_DAYS: "14"
+      TEXTFILE_DIR: /textfile
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    volumes:
+      - /var/lib/node_exporter/textfile:/textfile
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/backup.sh", "health"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy: {resources: {limits: {cpus: "0.5", memory: 512m}}}
 
 volumes:
   clickhouse-data:

@@ -1,0 +1,213 @@
+# Staging (DEPLOYMENT.md 2, 3.3): one VM, same images as production, synthetic data only.
+# Two api, two worker and two Keycloak nodes, so rolling deploys (T-D-12), duplicate-free
+# job runs (T-D-14) and Keycloak failover (T-D-17) are exercised; PostgreSQL as a container
+# (daily dump by the ops stack's backup job); Caddy as the edge with automatic TLS for
+# api.<domain> and auth.<domain> (deploy/caddy/Caddyfile). The ops stack runs next to it:
+# compose.ops.yml + compose.ops.staging.yml (joins the `appointments-staging` network).
+#
+#   docker compose --env-file deploy/env/staging.env -f deploy/compose/compose.staging.yml up -d
+#
+# Order on a fresh VM: postgres → migrate (app_owner) → db-roles (LOGIN + passwords for the
+# roles migrations create NOLOGIN) → api/worker; keycloak → keycloak-config (realm files
+# rendered for staging by scripts/render_config.py realms). Only Caddy publishes ports:
+# 80 (redirect) and 443 (DEPLOYMENT.md 4). Secrets: per-role env files on tmpfs (6.3).
+name: appointments-staging
+
+x-service: &service
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: {max-size: 20m, max-file: "5"}
+
+x-app: &app
+  <<: *service
+  image: ${APP_IMAGE:?set APP_IMAGE to registry/appointments:<sha>@sha256:<digest>}
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  depends_on:
+    db-roles: {condition: service_completed_successfully}
+
+x-app-env: &app-env
+  APP_ENV: ${APP_ENV:-staging}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  PUBLIC_BASE_URL: https://api.${DOMAIN:?set DOMAIN}
+
+x-api: &api
+  <<: *app
+  env_file:
+    - path: ${SECRETS_DIR:-/run/appointments}/api.env
+  environment:
+    <<: *app-env
+    OIDC_PLATFORM_ISSUER: https://auth.${DOMAIN}/realms/platform
+    OIDC_CUSTOMERS_ISSUER: https://auth.${DOMAIN}/realms/customers
+    KEYCLOAK_ADMIN_URL: http://keycloak:8080
+    SHUTDOWN_DRAIN_SECONDS: "10"
+    LANGFUSE_HOST: ${LANGFUSE_HOST:-}
+  stop_grace_period: 45s
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+    interval: 5s
+    timeout: 5s
+    retries: 3
+    start_period: 20s
+  deploy: {resources: {limits: {cpus: "1", memory: 1g}}}
+
+x-worker: &worker
+  <<: *app
+  command: ["appointments", "worker"]
+  env_file:
+    - path: ${SECRETS_DIR:-/run/appointments}/worker.env
+  environment:
+    <<: *app-env
+    WORKER_METRICS_PORT: "9100"
+  stop_grace_period: 30s
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/metrics', timeout=4)"]
+    interval: 15s
+    timeout: 5s
+    retries: 3
+    start_period: 20s
+  deploy: {resources: {limits: {cpus: "0.5", memory: 512m}}}
+
+x-keycloak: &keycloak
+  <<: *service
+  image: ${KEYCLOAK_IMAGE:?set KEYCLOAK_IMAGE to registry/appointments-keycloak:<version>-<sha>@sha256:<digest>}
+  depends_on:
+    postgres: {condition: service_healthy}
+  env_file:
+    - path: ${SECRETS_DIR:-/run/appointments}/keycloak.env
+  environment:
+    KC_HOSTNAME: https://auth.${DOMAIN}
+    KC_PROXY_HEADERS: xforwarded
+    KC_HTTP_ENABLED: "true"
+    KC_CACHE_STACK: jdbc-ping
+    KC_LOG_CONSOLE_OUTPUT: json
+    KC_DB_POOL_MAX_SIZE: "30"
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - >-
+        exec 3<>/dev/tcp/127.0.0.1/9000 &&
+        printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+        grep -q '"UP"' <&3
+    interval: 10s
+    timeout: 5s
+    retries: 30
+    start_period: 60s
+  deploy: {resources: {limits: {cpus: "2", memory: 2g}}}
+
+services:
+  postgres:
+    <<: *service
+    image: postgres:16.10-alpine@sha256:029660641a0cfc575b14f336ba448fb8a75fd595d42e1fa316b9fb4378742297
+    # POSTGRES_PASSWORD, APP_OWNER_PASSWORD and KEYCLOAK_DB_PASSWORD come from the env file.
+    env_file:
+      - path: ${SECRETS_DIR:-/run/appointments}/postgres.env
+    environment:
+      POSTGRES_DB: appointments
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ../postgres/init-staging.sh:/docker-entrypoint-initdb.d/10-init-staging.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d appointments"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    deploy: {resources: {limits: {cpus: "2", memory: 4g}}}
+
+  migrate:
+    image: ${APP_IMAGE}
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    env_file:
+      - path: ${SECRETS_DIR:-/run/appointments}/migrate.env
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
+  db-roles:
+    image: postgres:16.10-alpine@sha256:029660641a0cfc575b14f336ba448fb8a75fd595d42e1fa316b9fb4378742297
+    entrypoint: ["/bin/sh", "/provision_roles.sh"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    env_file:
+      - path: ${SECRETS_DIR:-/run/appointments}/db_roles.env
+    volumes:
+      - ../postgres/provision_roles.sh:/provision_roles.sh:ro
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
+  api-1: *api
+  api-2: *api
+  worker-1: *worker
+  worker-2: *worker
+
+  keycloak-1:
+    <<: *keycloak
+    networks:
+      default:
+        aliases: [keycloak]
+
+  keycloak-2:
+    <<: *keycloak
+    networks:
+      default:
+        aliases: [keycloak]
+
+  keycloak-config:
+    # Applies the staging realm files idempotently, cache off so drift is reverted (T-D-06).
+    image: adorsys/keycloak-config-cli:6.6.0-26.8.1@sha256:1fafe0823820981c5d33d0e7682a27a817f4a178ab6933387a5c2fca366f92f2
+    depends_on:
+      keycloak-1: {condition: service_healthy}
+    env_file:
+      - path: ${SECRETS_DIR:-/run/appointments}/keycloak_config.env
+    environment:
+      KEYCLOAK_URL: http://keycloak-1:8080
+      KEYCLOAK_AVAILABILITYCHECK_ENABLED: "true"
+      KEYCLOAK_AVAILABILITYCHECK_TIMEOUT: 180s
+      IMPORT_FILES_LOCATIONS: /config/*-realm.json
+      IMPORT_CACHE_ENABLED: "false"
+    volumes:
+      - ${REALMS_DIR:?set REALMS_DIR to the rendered realm files}:/config:ro
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
+  caddy:
+    <<: *service
+    image: ${CADDY_IMAGE:?set CADDY_IMAGE to registry/appointments-caddy:<version>-<sha>@sha256:<digest>}
+    depends_on:
+      api-1: {condition: service_healthy}
+    environment:
+      DOMAIN: ${DOMAIN}
+      CADDY_TLS: ${CADDY_TLS:-internal}
+      EDGE_RATE_LIMIT_PER_MINUTE: ${EDGE_RATE_LIMIT_PER_MINUTE:-1200}
+    ports:
+      - "${EDGE_HTTP_PORT:-80}:80"
+      - "${EDGE_HTTPS_PORT:-443}:443"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy: {resources: {limits: {cpus: "0.5", memory: 256m}}}
+
+networks:
+  default:
+    name: appointments-staging
+
+volumes:
+  postgres-data:
+  caddy-data:
+  caddy-config:

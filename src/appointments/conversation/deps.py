@@ -6,15 +6,17 @@ models only return structured output: every write goes through the services the 
 
 import uuid
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import cast
 
+from opentelemetry.trace import Tracer
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from appointments.conversation.redaction import RedactingModels
 from appointments.conversation.state import State
 from appointments.db.database import Database
 from appointments.db.tenancy import Actor, Channel
+from appointments.observability.tracing import NO_OP_TRACER
 from appointments.ports.chat_model import ChatModelFactory
 from appointments.ports.clock import Clock
 from appointments.ports.language import LanguageDetector
@@ -32,6 +34,7 @@ class Deps:
     waitlist: CapacityFreedHook
     models: ChatModelFactory
     detector: LanguageDetector
+    tracer: Tracer = field(default=NO_OP_TRACER)
 
     def models_for(self, state: State) -> ChatModelFactory:
         """The models with the session's sensitive values and codes masked (T-P8-14)."""

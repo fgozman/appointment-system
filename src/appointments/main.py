@@ -45,6 +45,7 @@ from appointments.db.migrations import expected_heads
 from appointments.db.session import create_engine
 from appointments.lifecycle import PROCESS_DRAIN, DrainState, install_sigterm_drain
 from appointments.observability.logging import configure_logging
+from appointments.observability.tracing import build_tracer_provider
 
 
 def create_app(
@@ -72,6 +73,10 @@ def create_app(
                 postgres_checkpointer(settings.database_url)
             )
             given = replace(given, checkpointer=saver)
+        tracer_provider = None
+        if given.tracer_provider is None:
+            tracer_provider = build_tracer_provider(settings, "appointments-api")
+            given = replace(given, tracer_provider=tracer_provider)
         app.state.services = build_services(
             settings, app.state.engine, http, given, platform_engine
         )
@@ -80,6 +85,8 @@ def create_app(
             yield
         finally:
             restore_sigterm()
+            if tracer_provider is not None:
+                tracer_provider.shutdown()  # flushes pending spans
             await checkpoints.aclose()
             await http.aclose()
             if platform_engine is not None:

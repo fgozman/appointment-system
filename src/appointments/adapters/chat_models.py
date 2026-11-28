@@ -17,6 +17,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ValidationError
 
 from appointments.conversation.registry import ModelRegistry, ModelSpec
+from appointments.observability.tracing import record_model_call
 from appointments.ports.chat_model import ChatModel, InvalidModelOutputError, ModelUnavailableError
 
 log = logging.getLogger(__name__)
@@ -79,24 +80,31 @@ class Usage:
     input_tokens: int = 0
     output_tokens: int = 0
 
-    def add(self, raw: Any) -> None:
+    def add(self, raw: Any) -> tuple[int, int]:
+        """Adds one call; returns its (input, output) tokens."""
         self.calls += 1
         reported = getattr(raw, "usage_metadata", None) or {}
-        self.input_tokens += int(reported.get("input_tokens", 0))
-        self.output_tokens += int(reported.get("output_tokens", 0))
+        tokens = int(reported.get("input_tokens", 0)), int(reported.get("output_tokens", 0))
+        self.input_tokens += tokens[0]
+        self.output_tokens += tokens[1]
+        return tokens
 
 
 class LangChainChatModel:
     """Structured output from the first model that answers; the rest are fallbacks for
-    provider errors (not for invalid output, which the caller handles)."""
+    provider errors (not for invalid output, which the caller handles). `labels` names each
+    model as (provider, model) for traces (T-P9-01)."""
 
-    def __init__(self, models: list[BaseChatModel]) -> None:
+    def __init__(
+        self, models: list[BaseChatModel], labels: list[tuple[str, str]] | None = None
+    ) -> None:
         self.models = models
+        self.labels = labels or [("unknown", _model_name(m)) for m in models]
         self.usage = Usage()
 
     async def structured[T: BaseModel](self, schema: type[T], system: str, user: str) -> T:
         messages = [SystemMessage(system), HumanMessage(user)]
-        for model in self.models:
+        for model, (provider, name) in zip(self.models, self.labels, strict=True):
             try:
                 result = await model.with_structured_output(schema, include_raw=True).ainvoke(
                     messages
@@ -105,9 +113,17 @@ class LangChainChatModel:
                 log.warning("model call failed", extra={"model": getattr(model, "model", "")})
                 continue
             answer = cast(dict[str, Any], result)
-            self.usage.add(answer.get("raw"))
+            record_model_call(provider, name, *self.usage.add(answer.get("raw")))
             return _parsed(schema, answer)
         raise ModelUnavailableError("no model answered")
+
+
+def _model_name(model: BaseChatModel) -> str:
+    for attribute in ("model", "model_name", "model_id"):
+        value = getattr(model, attribute, None)
+        if isinstance(value, str):
+            return value
+    return "unknown"
 
 
 def _parsed[T: BaseModel](schema: type[T], result: dict[str, Any]) -> T:
@@ -130,11 +146,13 @@ class RegistryChatModelFactory:
         spec = await self._registry.resolve(node, company_id)
         if escalation:
             if spec is not None and spec.escalation_model:
-                return LangChainChatModel([build_chat_model(spec, spec.escalation_model)])
+                return LangChainChatModel(
+                    [build_chat_model(spec, spec.escalation_model)],
+                    [(spec.provider, spec.escalation_model)],
+                )
             spec = await self._registry.resolve(ESCALATE_NODE, company_id)
         if spec is None:
             raise ModelUnavailableError(f"no model assigned to {node}")
-        models = [build_chat_model(spec)]
-        if spec.fallback_model:
-            models.append(build_chat_model(spec, spec.fallback_model))
-        return LangChainChatModel(models)
+        names = [spec.model, *([spec.fallback_model] if spec.fallback_model else [])]
+        models = [build_chat_model(spec, name) for name in names]
+        return LangChainChatModel(models, [(spec.provider, name) for name in names])

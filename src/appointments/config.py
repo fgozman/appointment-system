@@ -59,6 +59,11 @@ class Settings(IdentityProviderSettings):
     brevo_webhook_token: str = ""
     email_from: str = ""
 
+    # Langfuse traces over OpenTelemetry (DEPLOYMENT.md 9); any empty → no traces exported.
+    langfuse_host: str = ""
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+
     oidc_audience: str = "appointments-api"
     oidc_allowed_algs: str = "RS256,ES256"
     # `azp` values accepted per realm (SPEC 10.4 check 4).

@@ -22,6 +22,7 @@ from appointments.conversation.state import State, turn_input
 from appointments.db.models import Client, Company, Message, Service, Session
 from appointments.domain.clients import ClientContact
 from appointments.errors import AppError, not_found
+from appointments.observability.tracing import turn_span
 from appointments.ports.waitlist import CapacityFreedHook
 from appointments.services import booking, clients, company_settings, no_shows, notifications
 from appointments.services.client_verification import client_for_token
@@ -191,9 +192,16 @@ class Conversations:
         return TurnResult(session, state, list(state["texts"]), company["time_zone"])
 
     async def _run(self, session: dict[str, Any], values: dict[str, Any]) -> State:
-        result = await self._graph.ainvoke(
-            cast(State, values), _config(session), context=self._deps
-        )
+        with turn_span(
+            self._deps.tracer,
+            str(session["company_id"]),
+            str(session["id"]),
+            session["channel"],
+            session.get("language"),
+        ):
+            result = await self._graph.ainvoke(
+                cast(State, values), _config(session), context=self._deps
+            )
         return cast(State, result)
 
     async def _finish(

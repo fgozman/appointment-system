@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
+from opentelemetry.sdk.trace import TracerProvider
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from appointments.adapters.chat_models import RegistryChatModelFactory
@@ -24,6 +25,7 @@ from appointments.conversation.graph import build_graph
 from appointments.conversation.registry import ModelRegistry
 from appointments.crypto import SecretBox
 from appointments.db.database import Database, EngineDatabase
+from appointments.observability.tracing import NO_OP_TRACER, TRACER_NAME
 from appointments.ports.chat_model import ChatModelFactory
 from appointments.ports.clock import Clock
 from appointments.ports.email import EmailPort
@@ -50,6 +52,7 @@ class AppOverrides:
     chat_models: ChatModelFactory | None = None
     checkpointer: BaseCheckpointSaver[Any] | None = None
     language_detector: LanguageDetector | None = None
+    tracer_provider: TracerProvider | None = None  # None: no traces exported
 
 
 @dataclass(frozen=True)
@@ -103,7 +106,9 @@ def build_services(
     waitlist = overrides.waitlist or Waitlist(clock, random, notices)
     chat_models = overrides.chat_models or RegistryChatModelFactory(ModelRegistry(database, clock))
     detector = overrides.language_detector or LinguaLanguageDetector()
-    deps = Deps(database, clock, random, notices, waitlist, chat_models, detector)
+    provider = overrides.tracer_provider
+    tracer = provider.get_tracer(TRACER_NAME) if provider is not None else NO_OP_TRACER
+    deps = Deps(database, clock, random, notices, waitlist, chat_models, detector, tracer)
     # The app passes the Postgres checkpointer (`main.create_app`); in memory otherwise.
     graph = build_graph(overrides.checkpointer or InMemorySaver())
     return Services(

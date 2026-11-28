@@ -4,6 +4,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from appointments.observability.tracing import record_model_call
 from appointments.ports.chat_model import ChatModel, ModelUnavailableError
 
 
@@ -16,19 +17,26 @@ class Prompt:
 
 class FakeChatModel:
     """Returns scripted structured outputs in order (dicts are validated against the
-    requested schema; exceptions are raised); records every prompt."""
+    requested schema; exceptions are raised); records every prompt. With `reports`, every
+    answered call reports its model and tokens to the trace, as the LangChain adapter does."""
 
     def __init__(self) -> None:
         self.calls: list[Prompt] = []
         self._outputs: list[Any] = []
+        self._usage: tuple[str, str, int, int] | None = None
 
     def script(self, *outputs: Any) -> None:
         self._outputs.extend(outputs)
+
+    def reports(self, provider: str, model: str, input_tokens: int, output_tokens: int) -> None:
+        self._usage = (provider, model, input_tokens, output_tokens)
 
     async def structured[T: BaseModel](self, schema: type[T], system: str, user: str) -> T:
         self.calls.append(Prompt(schema, system, user))
         if not self._outputs:
             raise ModelUnavailableError("no scripted output left")
+        if self._usage is not None:
+            record_model_call(*self._usage)
         output = self._outputs.pop(0)
         if isinstance(output, Exception):
             raise output

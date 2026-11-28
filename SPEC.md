@@ -105,7 +105,7 @@ Supported domains (all configured, not coded separately):
 | Token validation | `PyJWT[crypto]` with a cached JWKS client; Keycloak admin REST API through `httpx` behind `IdentityProviderPort` |
 | Conversation orchestration | LangGraph; state in `langgraph-checkpoint-postgres` (psycopg 3 with `psycopg[binary]` for its libpq) |
 | Language models | Provider-independent layer over LangChain chat models: `anthropic`, `bedrock`, `vertex`, `openai_compatible` (Mistral, vLLM …), `ollama`. Anthropic in development |
-| Observability | Langfuse (self-hosted, EU) via OpenTelemetry; structured JSON logs |
+| Observability | Langfuse (self-hosted, EU) via OpenTelemetry (`opentelemetry-sdk`, `opentelemetry-exporter-otlp-proto-http`); structured JSON logs |
 | WhatsApp and SMS | Twilio or a similar provider, behind a `MessagingPort` |
 | Email | Brevo, behind an `EmailPort` |
 | Jobs and scheduling | A worker process polling due rows with `SELECT … FOR UPDATE SKIP LOCKED` (reminders, holds, waitlist offers, webhooks, retention) |
@@ -979,6 +979,8 @@ Each phase: write the listed tests first (they fail), then implement until they 
 | T-P8-17 | Opt-in `-m eval`: ≥ 50 cases per language (ro, en) for `understand_message` and `classify_reply`; reports accuracy, tokens and cost per model |
 
 ### Phase 9 — Observability, retention, GDPR, templates
+
+**Decisions:** *Traces (T-P9-01):* the API exports OpenTelemetry spans over OTLP/HTTP to Langfuse (`<LANGFUSE_HOST>/api/public/otel`, basic auth with the project keys) when `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set, else nothing is exported. Each client turn is one trace: a root span `conversation_turn` (`langfuse.session.id` = session id, company id, channel, language) with one child span per graph node run. A node that called models is a Langfuse generation: `gen_ai.system` and `gen_ai.request.model` (every provider and model it used, comma separated, in call order), summed `gen_ai.usage.input_tokens` / `output_tokens` as the provider reported them, `appointments.model_calls`, and `gen_ai.usage.cost` in USD from `src/appointments/observability/model_prices.json` (per million tokens; configuration), left out when a model it used has no price. Spans carry ids and numbers only, never prompts, replies, message text or contacts.
 
 | Test | Behaviour |
 | --- | --- |

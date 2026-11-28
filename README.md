@@ -63,13 +63,16 @@ docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse
 | `OPENAI_API_KEY` | — | Models with provider `openai_compatible` (Mistral, vLLM …; the URL is the registry `base_url`) |
 | `AWS_REGION` (+ AWS default credentials) | — | Models with provider `bedrock` (an EU region) |
 | `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` (+ Google default credentials) | — | Models with provider `vertex` (an EU location) |
+| `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | — | Conversation traces to Langfuse over OpenTelemetry (`<host>/api/public/otel`); any empty → no traces |
 | `EVAL_MODELS` | `anthropic:claude-haiku-5-5` | `-m eval` only: models to evaluate, `provider:model[@base_url]`, comma separated |
 
 Signing keys are fetched from `<issuer>/protocol/openid-connect/certs` and cached for 10 minutes.
 Which model each conversation node uses comes from the model registry (`/v1/model-registry`,
 global rows plus company overrides, cached 60 s); the provider credentials above are read by the
 LangChain clients. A node without a registry row has no model and the conversation degrades
-(no answer from the model, escalation, or the fixed texts). Langfuse variables arrive in Phase 9.
+(no answer from the model, escalation, or the fixed texts). With the `LANGFUSE_*` variables set,
+each conversation turn is one Langfuse trace with a span per graph node (model, tokens, cost
+from `src/appointments/observability/model_prices.json`; no message text).
 Until the Twilio and Brevo adapters are configured, every send fails and is logged without details.
 
 ## Operations endpoints

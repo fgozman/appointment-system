@@ -1,0 +1,7 @@
+{
+  "_comment": "USD per million tokens, used for the cost on Langfuse spans (SPEC 13). Configuration: update with the provider's price list. Models not listed get no cost.",
+  "models": {
+    "claude-haiku-5-5": {"input": 1.00, "output": 5.00},
+    "claude-sonnet-5-5": {"input": 3.00, "output": 15.00}
+  }
+}

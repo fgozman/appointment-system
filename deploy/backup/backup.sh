@@ -16,6 +16,7 @@
 # production BASE_BACKUP_TIMESTAMP_CMD may print the epoch of the provider's latest base
 # backup, recorded as kind="base". Never logs credentials.
 set -eu
+# shellcheck disable=SC3040  # busybox ash (the image's sh) supports pipefail
 set -o pipefail
 
 : "${BACKUP_DATABASES:=appointments keycloak}"

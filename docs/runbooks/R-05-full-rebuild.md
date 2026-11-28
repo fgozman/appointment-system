@@ -11,7 +11,7 @@ Related: DEPLOYMENT.md 14 (full region loss). Target RTO for this scenario: one 
    `appointments` and `keycloak`.
 4. Images: pull the last good `<sha>` from the registry (if the registry was lost, rebuild
    from git at that commit with `release.yml`).
-5. Deploy: `scripts/deploy.sh <env> <sha>`; run the smoke suite.
+5. Deploy: `scripts/deploy.sh release <env> <sha>`; run the smoke suite.
 6. Switch DNS for `api.<domain>` and `auth.<domain>` to the new load balancer (TTL 300 s).
 7. Langfuse traces and metrics history are not restored unless the ClickHouse backup is
    reachable; bookings do not depend on them.

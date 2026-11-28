@@ -17,7 +17,8 @@ def docker(
         env=None if env is None else os.environ | env,
     )
     if check and result.returncode != 0:
-        raise AssertionError(f"docker {' '.join(args)} failed:\n{result.stderr[-4000:]}")
+        output = (result.stderr + result.stdout)[-4000:]
+        raise AssertionError(f"docker {' '.join(args)} failed:\n{output}")
     return result.stdout
 
 

@@ -4,7 +4,7 @@ Alerts: `ApiErrorRate`, `ApiLatency` (when caused by a release). Related: DEPLOY
 
 ## Normal release (automated by `release.yml` → `deploy.yml`)
 
-`scripts/deploy.sh <env> <sha>` does, in order, and stops at the first failure:
+`scripts/deploy.sh release <env> <sha>` does, in order, and stops at the first failure:
 
 1. Decrypt `deploy/secrets/<env>.sops.yaml` and render the per-role env files onto the
    VMs' tmpfs (`scripts/render_config.py env`), the realm files and `prometheus.yml`.
@@ -17,7 +17,8 @@ Alerts: `ApiErrorRate`, `ApiLatency` (when caused by a release). Related: DEPLOY
    in-flight requests finish (max 30 s).
 5. Roll app-vm-2 the same way.
 6. Run the smoke suite (`scripts/smoke_test.py`, T-D-11).
-7. On failure: redeploy the previous `<sha>` (`scripts/deploy.sh <env> <previous sha>`)
+7. On failure: redeploy the previous `<sha>` (automatic when `release.yml` passes
+   `PREVIOUS_SHA` and `PREVIOUS_APP_IMAGE`) (`scripts/deploy.sh release <env> <previous sha>`)
    and alert the on-call channel.
 
 Production requires a second person's approval in GitHub.
@@ -26,7 +27,7 @@ Production requires a second person's approval in GitHub.
 
 1. Find the previous good release: `git log --first-parent main` or the `release.yml` runs;
    the image tag is the commit SHA.
-2. `scripts/deploy.sh production <previous sha>`.
+2. `APP_IMAGE=<previous image by digest> scripts/deploy.sh release production <previous sha>`.
 3. Migrations are not downgraded in production: the previous release works with the
    expanded schema. If a migration itself is broken, roll forward with a fix. A downgrade
    (`alembic downgrade -1`) needs a maintenance window and a database backup taken first.

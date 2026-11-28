@@ -49,7 +49,7 @@ Alerts: `CertExpiry`. Related: DEPLOYMENT.md 2–8, 11, 14, 16; R-02.
 ## 4. Keycloak and realms
 
 1. First start: `keycloak.env` holds `KC_BOOTSTRAP_ADMIN_USERNAME`/`_PASSWORD` (temporary).
-2. `scripts/deploy.sh <env> <sha>` renders realm files for the environment and runs
+2. `scripts/deploy.sh release <env> <sha>` renders realm files for the environment and runs
    `keycloak-config-cli`; production gets `platform` and `customers` only.
 3. Set the `appointments-admin` client secrets in both realms to the SOPS values
    (admin console over VPN), then follow R-02 to replace the bootstrap admin.
@@ -57,7 +57,7 @@ Alerts: `CertExpiry`. Related: DEPLOYMENT.md 2–8, 11, 14, 16; R-02.
 
 ## 5. Application
 
-1. `scripts/deploy.sh <env> <sha>` (R-03): decrypt, render, migrate, roll both VMs, smoke.
+1. `scripts/deploy.sh release <env> <sha>` (R-03): decrypt, render, migrate, roll both VMs, smoke.
 2. First platform admin (once): on app-vm-1
    `docker compose -f deploy/compose/compose.app.yml run --rm api appointments bootstrap-platform-admin --email <ops address>`.
 3. Ops VM: `docker compose --env-file deploy/env/<env>.env -f deploy/compose/compose.ops.yml up -d`

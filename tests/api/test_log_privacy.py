@@ -5,7 +5,6 @@ INFO and above)."""
 import json
 import logging
 import re
-import uuid
 from typing import Any
 
 import httpx
@@ -24,6 +23,7 @@ EMAIL = "ana.pop@example.ro"
 TEXTS = ("vreau cardiologie marti dimineata", "Hello, do you have parking near the clinic")
 PHONE_PATTERN = re.compile(r"\+?\d[\d ().-]{7,}\d")
 EMAIL_PATTERN = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+UUID_PATTERN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 def _lines(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
@@ -36,20 +36,11 @@ def _assert_private(lines: list[dict[str, Any]], *texts: str) -> None:
     for line in lines:
         dumped = json.dumps(line, ensure_ascii=False)
         scrubbed = dumped.replace(line.get("timestamp", ""), "")
-        for value in (line.get("request_id"), *[v for v in line.values() if _is_uuid(v)]):
-            scrubbed = scrubbed.replace(str(value), "")
+        scrubbed = UUID_PATTERN.sub("", scrubbed.replace(str(line.get("request_id")), ""))
         assert not PHONE_PATTERN.search(scrubbed), dumped
         assert not EMAIL_PATTERN.search(scrubbed), dumped
         for text in texts:
             assert text not in dumped, dumped
-
-
-def _is_uuid(value: object) -> bool:
-    try:
-        uuid.UUID(str(value))
-    except ValueError:
-        return False
-    return True
 
 
 async def test_T_P9_02_main_flows_log_no_contacts_or_message_text(

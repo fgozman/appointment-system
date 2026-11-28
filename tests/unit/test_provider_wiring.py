@@ -55,12 +55,14 @@ async def test_T_P8_01_the_api_builds_models_from_the_registry() -> None:
 
     from appointments.adapters.chat_models import RegistryChatModelFactory
     from appointments.container import AppOverrides, build_services
+    from appointments.observability.model_metrics import MeteredModels
 
     engine = create_async_engine(DB)
     try:
         async with httpx.AsyncClient() as http:
             services = build_services(Settings(database_url=DB), engine, http, AppOverrides())
-        assert isinstance(services.chat_models, RegistryChatModelFactory)
+        assert isinstance(services.chat_models, MeteredModels)  # counted per node (Phase 9)
+        assert isinstance(services.chat_models.inner, RegistryChatModelFactory)
     finally:
         await engine.dispose()
 

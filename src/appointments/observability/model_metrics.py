@@ -36,6 +36,10 @@ class MeteredModels:
     def __init__(self, models: ChatModelFactory) -> None:
         self._models = models
 
+    @property
+    def inner(self) -> ChatModelFactory:
+        return self._models
+
     async def for_node(
         self, node: str, company_id: uuid.UUID, escalation: bool = False
     ) -> ChatModel:

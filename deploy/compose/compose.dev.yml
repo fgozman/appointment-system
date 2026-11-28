@@ -9,7 +9,7 @@ name: appointments-dev
 
 services:
   postgres:
-    image: postgres:16.10-alpine@sha256:029660641a0cfc575b14f336ba448fb8a75fd595d42e1fa316b9fb4378742297
+    image: postgres:16.16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     environment:
       POSTGRES_DB: appointments
       POSTGRES_USER: appointments
@@ -187,7 +187,7 @@ services:
     deploy: {resources: {limits: {cpus: "1", memory: 2g}}}
 
   langfuse-postgres:
-    image: postgres:16.10-alpine@sha256:029660641a0cfc575b14f336ba448fb8a75fd595d42e1fa316b9fb4378742297
+    image: postgres:16.16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     profiles: ["langfuse"]
     environment:
       POSTGRES_DB: langfuse

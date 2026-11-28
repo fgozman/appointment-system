@@ -1,0 +1,14 @@
+# Trivy exceptions (T-D-02; DEPLOYMENT.md 12, 16). Only for findings upstream has not fixed in
+# a release we can use; each entry names the exact path, says why, records the date it was
+# added and expires at most 90 days later (Trivy ignores expired entries, so the scan fails
+# again then). Remove an entry as soon as the fixed release is pinned.
+vulnerabilities:
+  - id: CVE-2026-102554
+    paths:
+      - opt/keycloak/lib/lib/main/com.google.guava.guava-33.6.0-jre.jar
+    expired_at: 2027-01-27
+    statement: >-
+      Guava 33.6.0 bundled in Keycloak 26.8.2, the newest Keycloak release (fix: Guava 33.7.2).
+      Denial of service when deserializing untrusted data; Keycloak does not deserialize
+      untrusted input with Guava on its public endpoints. Remove when a Keycloak release
+      ships Guava >= 33.7.2 (runbook R-09). added 2026-11-28.

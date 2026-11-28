@@ -397,7 +397,7 @@ Load test (T-D-12 and SPEC T-P10-02) is run on staging before the first producti
 - Network: default-deny firewall; only the rules of section 4.
 - Data in transit: TLS everywhere outside the private network; TLS to PostgreSQL inside it.
 - Data at rest: provider disk encryption; encrypted backups; webhook secrets encrypted at application level (SPEC 13).
-- Supply chain: pinned images and dependencies, SBOM per image, Trivy and `pip-audit` gates, signed commits on `main` recommended.
+- Supply chain: pinned images and dependencies, SBOM per image, Trivy and `pip-audit` gates, signed commits on `main` recommended. Images we build apply the OS security updates of their base at build time (the digest pins the result). Trivy exceptions live only in `deploy/security/trivyignore.yaml`: a finding upstream has not fixed in a usable release, with the exact path, the reason, the date added and an expiry at most 90 days later (Trivy ignores expired entries, so T-D-02 fails again); the Caddy, backup and Keycloak images are scanned like the app image.
 - Access: VPN + MFA for all humans; least-privilege database roles; production access logged; break-glass procedure (runbook R-08).
 - GDPR: data-processing agreements with the cloud provider, Twilio, Brevo and the model provider; records of processing; all processing in the EU.
 

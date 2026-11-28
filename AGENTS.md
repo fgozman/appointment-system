@@ -47,6 +47,8 @@ uv run pytest -m docker              # deployment tests that build/run images (T
 uv run pytest -m slow                # slow tests, e.g. T-P2-43 against a real Keycloak container (needs Docker)
 uv run appointments reencrypt-webhook-secrets   # webhook key rotation (R-07), as app_jobs
 uv run pytest tests/deploy/test_compose_up.py   # T-P10-04: local staging-like stack (KEEP_STAGING_STACK=1 keeps it)
+uv run pytest -m staging                  # staging tests (local stack, or real staging with STAGING_API_URL); LOAD_COMPANIES/LOAD_DURATION for T-P10-02
+uv run pytest -m drill                    # restore drill T-D-10 (local stack)
 uv run pytest -m network             # needs the internet: pip-audit (T-P10-03), Trivy (T-D-02); nightly
 uv run bandit -r src -c pyproject.toml   # source security scan (T-P10-03)
 uv run python scripts/export_openapi.py openapi.json   # generate + validate the OpenAPI document

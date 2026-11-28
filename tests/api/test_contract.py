@@ -9,6 +9,7 @@ from appointments.config import Settings
 from appointments.main import create_app
 from tests.api.conftest import UNREACHABLE_DB, ApiTenant
 from tests.api.contract import ContractViolation, OpenApiContract
+from tests.integration import factories
 
 
 @pytest.fixture(scope="module")
@@ -165,6 +166,9 @@ async def test_T_P2_17_every_admin_response_matches_the_openapi_schema(
         {"provider": "anthropic", "model": "claude-haiku-5-5", "temperature": 0.3},
     )
     await call("GET", "/v1/model-registry")
+    client = await factories.create_client(db_connection, tenant_a.company_id, name="Ana")
+    await call("GET", f"/v1/clients/{client}/export")
+    await call("POST", f"/v1/clients/{client}/erasure")
     for method, path in [
         ("DELETE", "/v1/model-registry/write_reply"),
         ("DELETE", f"/v1/webhook-endpoints/{endpoint['id']}"),

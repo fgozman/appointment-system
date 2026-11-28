@@ -191,6 +191,7 @@ class Company(Base):
     suspended_at: Mapped[datetime | None]
     suspended_reason: Mapped[str | None]
     idp_organization_id: Mapped[str | None] = mapped_column(unique=True)
+    retention_run_on: Mapped[date | None]  # company-local day of the last retention run (0015)
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = _updated()
 
@@ -545,6 +546,21 @@ class ClientToken(Base):
     created_at: Mapped[datetime] = _created()
 
 
+class ClientErasure(Base):
+    """An erased client (SPEC 14); a repeated erasure answers `result` again (0015)."""
+
+    __tablename__ = "client_erasures"
+    __table_args__ = (UniqueConstraint("company_id", "client_id"),)
+
+    id: Mapped[uuid.UUID] = _id()
+    company_id: Mapped[uuid.UUID] = _company()
+    client_id: Mapped[uuid.UUID]
+    erased_at: Mapped[datetime]
+    actor_type: Mapped[str]
+    actor_id: Mapped[str | None]
+    result: Mapped[dict[str, Any]]
+
+
 class Session(Base):
     __tablename__ = "sessions"
     __table_args__ = (UniqueConstraint("company_id", "id"), tenant_ref("client_id", "clients"))
@@ -597,6 +613,12 @@ class Appointment(Base):
         ),
         Index("appointments_client", "company_id", "client_id"),
         Index("appointments_start", "company_id", func.lower(text("period"))),  # 0010
+        Index(
+            "appointments_retention",
+            "company_id",
+            func.upper(text("period")),
+            postgresql_where=text("anonymised_at IS NULL"),
+        ),  # 0015
     )
 
     id: Mapped[uuid.UUID] = _id()
@@ -632,6 +654,7 @@ class Appointment(Base):
     created_via: Mapped[str] = _enum_col(Channel)
     session_id: Mapped[uuid.UUID | None]
     version: Mapped[int] = mapped_column(server_default=text("1"))
+    anonymised_at: Mapped[datetime | None]  # client link and booking data removed (0015)
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = _updated()
 

@@ -137,8 +137,17 @@ def _parsed[T: BaseModel](schema: type[T], result: dict[str, Any]) -> T:
 
 
 class RegistryChatModelFactory:
-    def __init__(self, registry: ModelRegistry) -> None:
+    def __init__(
+        self, registry: ModelRegistry, blocked_providers: frozenset[str] = frozenset()
+    ) -> None:
         self._registry = registry
+        # Production blocks `anthropic`, the direct API (SPEC 12.3, T-D-19).
+        self.blocked_providers = blocked_providers
+
+    def _allowed(self, spec: ModelSpec) -> ModelSpec:
+        if spec.provider in self.blocked_providers:
+            raise ModelUnavailableError(f"provider {spec.provider} is blocked in this environment")
+        return spec
 
     async def for_node(
         self, node: str, company_id: uuid.UUID, escalation: bool = False
@@ -146,6 +155,7 @@ class RegistryChatModelFactory:
         spec = await self._registry.resolve(node, company_id)
         if escalation:
             if spec is not None and spec.escalation_model:
+                self._allowed(spec)
                 return LangChainChatModel(
                     [build_chat_model(spec, spec.escalation_model)],
                     [(spec.provider, spec.escalation_model)],
@@ -153,6 +163,7 @@ class RegistryChatModelFactory:
             spec = await self._registry.resolve(ESCALATE_NODE, company_id)
         if spec is None:
             raise ModelUnavailableError(f"no model assigned to {node}")
+        self._allowed(spec)
         names = [spec.model, *([spec.fallback_model] if spec.fallback_model else [])]
         models = [build_chat_model(spec, name) for name in names]
         return LangChainChatModel(models, [(spec.provider, name) for name in names])

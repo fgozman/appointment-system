@@ -1,6 +1,6 @@
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Asymmetric algorithms only: `none` and every HS* are never acceptable (SPEC 10.4 check 1).
@@ -16,10 +16,33 @@ def realm_of(issuer: str) -> str:
     return issuer.rstrip("/").rsplit("/realms/", 1)[-1]
 
 
+# Must be set and non-empty in `production` (DEPLOYMENT.md 6.1, T-D-19).
+PRODUCTION_REQUIRED = (
+    "DATABASE_URL",
+    "PLATFORM_DATABASE_URL",
+    "OIDC_PLATFORM_ISSUER",
+    "OIDC_CUSTOMERS_ISSUER",
+    "KEYCLOAK_ADMIN_CLIENT_SECRET",
+    "WEBHOOK_SECRET_ENCRYPTION_KEY",
+    "PUBLIC_BASE_URL",
+)
+_PRODUCTION_HTTPS = ("OIDC_PLATFORM_ISSUER", "OIDC_CUSTOMERS_ISSUER", "PUBLIC_BASE_URL")
+# Real client data never goes to the direct Anthropic API (SPEC 12.3).
+_PRODUCTION_BLOCKED_PROVIDERS = frozenset({"anthropic"})
+
+
+class DatabaseSettings(BaseSettings):
+    """Only the database URL: the one-shot `migrate` service (app_owner) needs nothing else."""
+
+    model_config = SettingsConfigDict(env_file=None, extra="ignore", hide_input_in_errors=True)
+
+    database_url: str = Field(min_length=1)
+
+
 class IdentityProviderSettings(BaseSettings):
     """Issuers and the Keycloak admin client; enough for the admin CLI (no database)."""
 
-    model_config = SettingsConfigDict(env_file=None, extra="ignore")
+    model_config = SettingsConfigDict(env_file=None, extra="ignore", hide_input_in_errors=True)
 
     oidc_platform_issuer: str = "http://localhost:8080/realms/platform"
     oidc_customers_issuer: str = "http://localhost:8080/realms/customers"
@@ -69,6 +92,39 @@ class Settings(IdentityProviderSettings):
     # `azp` values accepted per realm (SPEC 10.4 check 4).
     oidc_platform_clients: str = "platform-console,appointments-cli"
     oidc_customers_clients: str = "admin-console,appointments-cli"
+
+    # Read only to refuse the direct Anthropic API in production; LangChain reads its own copy.
+    anthropic_api_key: SecretStr = SecretStr("")
+
+    @model_validator(mode="after")
+    def _production_rules(self) -> Self:
+        """T-D-19. Names only in the message, never values (they may be secrets)."""
+        if self.app_env != "production":
+            return self
+        problems = [
+            f"{name} is required in production"
+            for name in PRODUCTION_REQUIRED
+            if name.lower() not in self.model_fields_set
+            or not str(getattr(self, name.lower()) or "").strip()
+        ]
+        problems += [
+            f"{name} must be an https:// URL in production"
+            for name in _PRODUCTION_HTTPS
+            if name.lower() in self.model_fields_set
+            and not str(getattr(self, name.lower())).startswith("https://")
+        ]
+        if self.anthropic_api_key.get_secret_value():
+            problems.append(
+                "ANTHROPIC_API_KEY must not be set in production (use an EU model route)"
+            )
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
+
+    @property
+    def blocked_model_providers(self) -> frozenset[str]:
+        """Registry providers this environment must never call (SPEC 12.3)."""
+        return _PRODUCTION_BLOCKED_PROVIDERS if self.app_env == "production" else frozenset()
 
     @field_validator("oidc_allowed_algs")
     @classmethod

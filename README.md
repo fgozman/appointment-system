@@ -41,7 +41,7 @@ docker run --rm -v "$PWD/deploy/observability:/etc/prometheus:ro" --entrypoint p
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `DATABASE_URL` | — (required) | `postgresql+asyncpg://…` connection for the API and Alembic |
-| `APP_ENV` | `local` | `local`, `ci`, `staging`, `production` |
+| `APP_ENV` | `local` | `local`, `ci`, `staging`, `production`. `production` refuses to start without `DATABASE_URL`, `PLATFORM_DATABASE_URL`, both issuers, `KEYCLOAK_ADMIN_CLIENT_SECRET`, `WEBHOOK_SECRET_ENCRYPTION_KEY` and `PUBLIC_BASE_URL`, with non-HTTPS issuers or base URL, or with `ANTHROPIC_API_KEY`; it also blocks the registry provider `anthropic` (T-D-19) |
 | `LOG_LEVEL` | `INFO` | Root log level; logs are JSON on stdout |
 | `SHUTDOWN_DRAIN_SECONDS` | `10` | After SIGTERM, `/ready` answers 503 this long before shutdown starts |
 | `OIDC_PLATFORM_ISSUER` | `http://localhost:8080/realms/platform` | Exact `iss` of platform admin tokens (HTTPS outside `local`) |
@@ -63,7 +63,7 @@ docker run --rm -v "$PWD/deploy/observability:/etc/prometheus:ro" --entrypoint p
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM`, `TWILIO_SMS_FROM` | — | WhatsApp and SMS through Twilio once all four are set; the auth token also verifies `/v1/inbound/twilio/*` |
 | `BREVO_API_KEY`, `EMAIL_FROM` | — | Email through Brevo once both are set |
 | `BREVO_WEBHOOK_TOKEN` | — | Bearer token Brevo sends to `/v1/inbound/brevo/events` |
-| `ANTHROPIC_API_KEY` | — | Models with provider `anthropic` (development, test data only) |
+| `ANTHROPIC_API_KEY` | — | Models with provider `anthropic` (development, test data only); setting it with `APP_ENV=production` stops the app from starting |
 | `OPENAI_API_KEY` | — | Models with provider `openai_compatible` (Mistral, vLLM …; the URL is the registry `base_url`) |
 | `AWS_REGION` (+ AWS default credentials) | — | Models with provider `bedrock` (an EU region) |
 | `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` (+ Google default credentials) | — | Models with provider `vertex` (an EU location) |

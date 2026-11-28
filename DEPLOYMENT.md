@@ -199,7 +199,7 @@ Every third-party image is pinned to an exact version and digest in compose file
 | `PUBLIC_BASE_URL` | `https://api.<domain>` (links in messages; also the URL Twilio signs callbacks for) | No |
 | `WORKER_POLL_SECONDS`, `WORKER_METRICS_PORT` | `5`, `9100` (worker only) | No |
 
-The app refuses to start in `production` if: `MODEL_PROVIDER` is the direct Anthropic API, any required variable is missing, or `OIDC_*` issuers are not HTTPS.
+The app (`api` and `worker`) refuses to start in `production` if: direct Anthropic API credentials are set (`ANTHROPIC_API_KEY`), any required variable is missing or empty (`DATABASE_URL`, `PLATFORM_DATABASE_URL`, `OIDC_PLATFORM_ISSUER`, `OIDC_CUSTOMERS_ISSUER`, `KEYCLOAK_ADMIN_CLIENT_SECRET`, `WEBHOOK_SECRET_ENCRYPTION_KEY`, `PUBLIC_BASE_URL`), or the `OIDC_*` issuers or `PUBLIC_BASE_URL` are not HTTPS. The error names the variables, never their values. Models are chosen in the registry (SPEC 12.3), so production also refuses `provider: anthropic` there: `PUT /v1/model-registry/{node}` answers 422 and the model factory treats such a row as unavailable. `migrate` reads only `DATABASE_URL`.
 
 ### 6.2 Keycloak
 

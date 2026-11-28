@@ -4,6 +4,7 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal, Self
 
 from fastapi import APIRouter, Path, Response
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import delete, or_, select
 from sqlalchemy.dialects.postgresql import insert
@@ -87,6 +88,16 @@ async def effective_models(ctx: Admin) -> Any:
 @router.put("/model-registry/{node}", response_model=Assignment)
 async def assign_model(node: Annotated[Node, Path()], payload: AssignmentFields, ctx: Admin) -> Any:
     """Create or replace the company's override for the node."""
+    if payload.provider in ctx.services.blocked_model_providers:
+        raise RequestValidationError(
+            [
+                {
+                    "loc": ("body", "provider"),
+                    "msg": f"provider {payload.provider} is not allowed in this environment",
+                    "type": "provider_not_allowed",
+                }
+            ]
+        )
     now = ctx.clock.now()
     values = payload.model_dump() | {
         "company_id": ctx.company_id,

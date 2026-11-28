@@ -76,3 +76,32 @@ def test_T_P8_16_the_api_checkpoints_in_postgres() -> None:
     app = create_app(Settings(database_url=DB))
     with TestClient(app):
         assert isinstance(app.state.services.conversations.checkpointer, AsyncPostgresSaver)
+
+
+async def test_T_D_19_the_api_factory_blocks_the_direct_anthropic_api_in_production() -> None:
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from appointments.adapters.chat_models import RegistryChatModelFactory
+    from appointments.container import AppOverrides, build_services
+    from appointments.observability.model_metrics import MeteredModels
+
+    production = Settings(
+        app_env="production",
+        database_url=DB,
+        platform_database_url=DB,
+        oidc_platform_issuer="https://auth.example.eu/realms/platform",
+        oidc_customers_issuer="https://auth.example.eu/realms/customers",
+        keycloak_admin_client_secret="s",
+        webhook_secret_encryption_key="MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+        public_base_url="https://api.example.eu",
+    )
+    engine = create_async_engine(DB)
+    try:
+        async with httpx.AsyncClient() as http:
+            services = build_services(production, engine, http, AppOverrides())
+        assert isinstance(services.chat_models, MeteredModels)
+        assert isinstance(services.chat_models.inner, RegistryChatModelFactory)
+        assert services.chat_models.inner.blocked_providers == frozenset({"anthropic"})
+        assert services.blocked_model_providers == frozenset({"anthropic"})
+    finally:
+        await engine.dispose()

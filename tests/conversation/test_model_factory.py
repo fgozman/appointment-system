@@ -261,3 +261,27 @@ async def test_T_P8_17_token_usage_is_counted_per_model() -> None:
     await model.structured(_Answer, "s", "u")
     await model.structured(_Answer, "s", "u")
     assert (model.usage.calls, model.usage.input_tokens, model.usage.output_tokens) == (2, 240, 30)
+
+
+async def test_T_D_19_blocked_provider_is_unavailable_in_production(
+    db_connection: AsyncConnection, company: uuid.UUID
+) -> None:
+    await _assign(
+        db_connection,
+        None,
+        provider="anthropic",
+        model="claude-haiku-5-5",
+        escalation_model="claude-sonnet-5-5",
+    )
+    await _assign(
+        db_connection, None, provider="anthropic", model="claude-sonnet-5-5", node="escalate"
+    )
+    factory = RegistryChatModelFactory(
+        _registry(db_connection, FakeClock(NOW)), blocked_providers=frozenset({"anthropic"})
+    )
+    with pytest.raises(ModelUnavailableError, match="anthropic"):
+        await factory.for_node("understand_message", company)
+    with pytest.raises(ModelUnavailableError, match="anthropic"):
+        await factory.for_node("understand_message", company, escalation=True)
+    with pytest.raises(ModelUnavailableError, match="anthropic"):
+        await factory.for_node("write_reply", company, escalation=True)  # the escalate node

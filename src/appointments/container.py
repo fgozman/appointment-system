@@ -71,6 +71,8 @@ class Services:
     conversations: Conversations
     otp_limiter: FixedWindowRateLimiter
     secret_box: SecretBox | None = None  # None: webhook endpoints cannot be created
+    # Registry providers refused in this environment (production: `anthropic`, T-D-19).
+    blocked_model_providers: frozenset[str] = frozenset()
 
 
 def jwks_url(issuer: str) -> str:
@@ -106,7 +108,10 @@ def build_services(
     messaging = overrides.messaging or build_messaging(settings, http, clock)
     waitlist = overrides.waitlist or Waitlist(clock, random, notices)
     chat_models = MeteredModels(
-        overrides.chat_models or RegistryChatModelFactory(ModelRegistry(database, clock))
+        overrides.chat_models
+        or RegistryChatModelFactory(
+            ModelRegistry(database, clock), settings.blocked_model_providers
+        )
     )
     detector = overrides.language_detector or LinguaLanguageDetector()
     provider = overrides.tracer_provider
@@ -149,4 +154,5 @@ def build_services(
             if settings.webhook_secret_encryption_key
             else None
         ),
+        blocked_model_providers=settings.blocked_model_providers,
     )

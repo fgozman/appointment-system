@@ -1,7 +1,13 @@
-"""Structured JSON logs on stdout. No personal data or credentials (SPEC.md 13)."""
+"""Structured JSON logs on stdout. No personal data or credentials (SPEC.md 13).
+
+Code logs ids only; as a second line of defence the formatter masks phone numbers and email
+addresses in messages, string fields and exception text (database errors quote values), and
+the HTTP client's request lines (full URLs with query strings) are not logged (T-P9-02).
+"""
 
 import json
 import logging
+import re
 import sys
 from datetime import UTC, datetime
 from typing import Any
@@ -33,6 +39,16 @@ _STANDARD_ATTRS = frozenset(vars(logging.makeLogRecord({}))) | {
 }
 
 
+# E.164 numbers as stored (also `whatsapp:+…` and URL-encoded `%2B…`) and email addresses.
+_PHONE = re.compile(r"(?:\+|%2B)\d{7,15}(?!\d)", re.IGNORECASE)
+_EMAIL = re.compile(r"[\w.+%-]+@[\w-]+(?:\.[\w-]+)+")
+QUIET_LOGGERS = ("httpx", "httpcore")
+
+
+def scrub(text: str) -> str:
+    return _EMAIL.sub("[email]", _PHONE.sub("[phone]", text))
+
+
 def redact(value: Any) -> Any:
     if isinstance(value, dict):
         return {
@@ -41,6 +57,8 @@ def redact(value: Any) -> Any:
         }
     if isinstance(value, list | tuple):
         return [redact(item) for item in value]
+    if isinstance(value, str):
+        return scrub(value)
     return value
 
 
@@ -50,13 +68,13 @@ class JsonFormatter(logging.Formatter):
             "timestamp": datetime.fromtimestamp(record.created, UTC).isoformat(),
             "level": record.levelname,
             "logger": record.name,
-            "message": record.getMessage(),
+            "message": scrub(record.getMessage()),
             "request_id": request_id_var.get(),
         }
         extras = {k: v for k, v in vars(record).items() if k not in _STANDARD_ATTRS}
         entry.update(redact(extras))
         if record.exc_info:
-            entry["exception"] = self.formatException(record.exc_info)
+            entry["exception"] = scrub(self.formatException(record.exc_info))
         return json.dumps(entry, default=str)
 
 
@@ -91,3 +109,5 @@ def configure_logging(level: str) -> None:
         uvicorn_logger.propagate = True
     # Our middleware writes the access log; uvicorn's would include query strings.
     logging.getLogger("uvicorn.access").disabled = True
+    for name in QUIET_LOGGERS:  # request lines carry full URLs (query strings)
+        logging.getLogger(name).setLevel(logging.WARNING)

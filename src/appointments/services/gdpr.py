@@ -204,7 +204,7 @@ async def erase(
     )
     await _clear_inbox(conn, client_id, appointments, sessions)
     result["sessions_deleted"] = await _delete_sessions(conn, sessions)
-    result["notifications_deleted"] = await _delete_rows(
+    result["notifications_deleted"] = await _affected(
         conn, delete(Notification).where(_notification_of(client))
     )
     await _forget_responses(conn, client_id)
@@ -262,7 +262,7 @@ async def _delete_waitlist(
     offers = select(WaitlistOffer.id).where(WaitlistOffer.entry_id.in_(entry_ids))
     await conn.execute(delete(Notification).where(Notification.waitlist_offer_id.in_(offers)))
     await conn.execute(delete(WaitlistOffer).where(WaitlistOffer.entry_id.in_(entry_ids)))
-    return await _delete_rows(conn, delete(WaitlistEntry).where(WaitlistEntry.id.in_(entry_ids)))
+    return await _affected(conn, delete(WaitlistEntry).where(WaitlistEntry.id.in_(entry_ids)))
 
 
 async def _session_ids(conn: AsyncConnection, client_id: uuid.UUID) -> list[uuid.UUID]:
@@ -277,7 +277,7 @@ async def _appointment_ids(conn: AsyncConnection, client_id: uuid.UUID) -> list[
 
 async def anonymise(conn: AsyncConnection, condition: Any, now: datetime) -> int:
     """Client link, booking data, payment reference and session removed; history kept."""
-    return await _delete_rows(
+    return await _affected(
         conn,
         update(Appointment)
         .where(condition, Appointment.anonymised_at.is_(None))
@@ -327,7 +327,7 @@ async def _delete_sessions(conn: AsyncConnection, sessions: list[uuid.UUID]) -> 
     await conn.execute(
         update(Appointment).where(Appointment.session_id.in_(sessions)).values(session_id=None)
     )
-    return await _delete_rows(conn, delete(Session).where(Session.id.in_(sessions)))
+    return await _affected(conn, delete(Session).where(Session.id.in_(sessions)))
 
 
 async def _forget_responses(conn: AsyncConnection, client_id: uuid.UUID) -> None:
@@ -347,6 +347,7 @@ async def _forget_responses(conn: AsyncConnection, client_id: uuid.UUID) -> None
     )
 
 
-async def _delete_rows(conn: AsyncConnection, statement: Any) -> int:
+async def _affected(conn: AsyncConnection, statement: Any) -> int:
+    """Rows a DELETE or UPDATE touched."""
     result = await conn.execute(statement)
     return int(result.rowcount)

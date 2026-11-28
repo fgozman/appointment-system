@@ -63,7 +63,22 @@ Alerts: `CertExpiry`. Related: DEPLOYMENT.md 2–8, 11, 14, 16; R-02.
 3. Ops VM: `docker compose --env-file deploy/env/<env>.env -f deploy/compose/compose.ops.yml up -d`
    (staging adds `-f deploy/compose/compose.ops.staging.yml`).
 
-## 6. Verify
+## 6. Smoke company (once per environment)
+
+The smoke suite (`scripts/smoke_test.py`, T-D-11) books and cancels with a synthetic company.
+
+1. Platform admin: `POST /v1/platform/companies` `{"name": "Smoke Check", "slug": "smoke-check",
+   "admin_email": "<ops mailbox>"}`; accept the invitation, enrol MFA.
+2. As that admin create an API key: `POST /v1/api-keys` `{"name": "Smoke", "kind": "secret",
+   "scopes": ["admin", "booking", "staff", "conversation"]}` (staff: the smoke booking is
+   cancelled as staff).
+3. Store in the `smoke` map of the SOPS file (read by the release pipeline only):
+   `SMOKE_API_KEY`, `SMOKE_READONLY_DATABASE_URL` (app_readonly), and on staging
+   `SMOKE_TEST_USER`/`SMOKE_TEST_PASSWORD` (test realm). Production sets `SMOKE_SKIP=token`.
+4. The smoke company's catalogue (service "Smoke check", resource "Smoke room", hours) is
+   created by the first smoke run.
+
+## 7. Verify
 
 - `uv run python scripts/smoke_test.py --env <env>` passes (T-D-11).
 - Grafana shows targets up; the blackbox probes `probe_api_ready`, `probe_auth_discovery`

@@ -192,7 +192,7 @@ tests:
     - exp_labels:
         severity: page
       exp_annotations:
-        summary: A Keycloak node is not ready, or the cluster health check fails.
+        summary: A Keycloak node is not ready, the cluster health check fails, or auth is unreachable from outside.
         runbook: docs/runbooks/R-09-keycloak-upgrade.md
 - interval: 1m
   input_series:
@@ -277,6 +277,8 @@ tests:
   input_series:
   - series: backup_last_success_timestamp_seconds{kind="base"}
     values: '0x1800'
+  - series: backup_last_success_timestamp_seconds{kind="logical"}
+    values: '0x1800'
   - series: pg_stat_archiver_last_archive_age
     values: 10x1800
   alert_rule_test:
@@ -286,11 +288,13 @@ tests:
     - exp_labels:
         severity: page
       exp_annotations:
-        summary: No base backup in 26 hours, or a WAL archive gap over 10 minutes.
+        summary: No base or logical backup in 26 hours, or a WAL archive gap over 10 minutes.
         runbook: docs/runbooks/R-04-point-in-time-restore.md
 - interval: 1m
   input_series:
   - series: backup_last_success_timestamp_seconds{kind="base"}
+    values: '0x1800'
+  - series: backup_last_success_timestamp_seconds{kind="logical"}
     values: '0x1800'
   - series: pg_stat_archiver_last_archive_age
     values: 10x1800
@@ -358,11 +362,13 @@ tests:
     - exp_labels:
         severity: page
       exp_annotations:
-        summary: No base backup in 26 hours, or a WAL archive gap over 10 minutes.
+        summary: No base or logical backup in 26 hours, or a WAL archive gap over 10 minutes.
         runbook: docs/runbooks/R-04-point-in-time-restore.md
 - interval: 1m
   input_series:
   - series: backup_last_success_timestamp_seconds{kind="base"}
+    values: '0x60'
+  - series: backup_last_success_timestamp_seconds{kind="logical"}
     values: '0x60'
   - series: pg_stat_archiver_last_archive_age
     values: 900x60
@@ -370,3 +376,62 @@ tests:
   - eval_time: 30m
     alertname: BackupMissing
     exp_alerts: *id001
+# T-D-20: the logical dump is checked like the base backup (DEPLOYMENT.md 13.2, 14).
+- interval: 1m
+  input_series:
+  - series: backup_last_success_timestamp_seconds{kind="base"}
+    values: 0+60x1800
+  - series: backup_last_success_timestamp_seconds{kind="logical"}
+    values: '0x1800'
+  alert_rule_test:
+  - eval_time: 28h
+    alertname: BackupMissing
+    exp_alerts:
+    - exp_labels:
+        severity: page
+      exp_annotations:
+        summary: No base or logical backup in 26 hours, or a WAL archive gap over 10 minutes.
+        runbook: docs/runbooks/R-04-point-in-time-restore.md
+- interval: 1m
+  input_series:
+  - series: backup_last_success_timestamp_seconds{kind="base"}
+    values: '0x60'
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: BackupMissing
+    exp_alerts:
+    - exp_labels:
+        severity: page
+      exp_annotations:
+        summary: No base or logical backup in 26 hours, or a WAL archive gap over 10 minutes.
+        runbook: docs/runbooks/R-04-point-in-time-restore.md
+# T-D-20: the external auth probe (openid-configuration through the edge) pages.
+- interval: 1m
+  input_series:
+  - series: up{job="keycloak",instance="kc1:9000"}
+    values: 1x10
+  - series: probe_success{job="probe_keycloak_ready",instance="kc1"}
+    values: 1x10
+  - series: probe_success{job="probe_auth_discovery",instance="https://auth.example.eu"}
+    values: '0x10'
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: KeycloakDown
+    exp_alerts:
+    - exp_labels:
+        severity: page
+      exp_annotations:
+        summary: A Keycloak node is not ready, the cluster health check fails, or auth is unreachable from outside.
+        runbook: docs/runbooks/R-09-keycloak-upgrade.md
+- interval: 1m
+  input_series:
+  - series: up{job="keycloak",instance="kc1:9000"}
+    values: 1x10
+  - series: probe_success{job="probe_keycloak_ready",instance="kc1"}
+    values: 1x10
+  - series: probe_success{job="probe_auth_discovery",instance="https://auth.example.eu"}
+    values: 1x10
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: KeycloakDown
+    exp_alerts: []

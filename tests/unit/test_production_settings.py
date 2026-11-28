@@ -1,6 +1,8 @@
 """T-D-19: the app refuses to start in `production` with the direct Anthropic provider,
 a missing required variable, or a non-HTTPS issuer (DEPLOYMENT.md 6.1)."""
 
+import base64
+
 import pytest
 from pydantic import ValidationError
 from typer.testing import CliRunner
@@ -22,7 +24,7 @@ PRODUCTION = {
     "OIDC_PLATFORM_ISSUER": "https://auth.example.eu/realms/platform",
     "OIDC_CUSTOMERS_ISSUER": "https://auth.example.eu/realms/customers",
     "KEYCLOAK_ADMIN_CLIENT_SECRET": "kc-secret-value",
-    "WEBHOOK_SECRET_ENCRYPTION_KEY": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+    "WEBHOOK_SECRET_ENCRYPTION_KEY": base64.b64encode(bytes(range(32))).decode(),  # test-only
     "PUBLIC_BASE_URL": "https://api.example.eu",
 }
 
@@ -98,7 +100,7 @@ def test_T_D_19_error_never_echoes_secret_values(production_env: pytest.MonkeyPa
     with pytest.raises(ValidationError) as error:
         Settings()
     assert "kc-secret-value" not in str(error.value)
-    assert "MDEyMzQ1" not in str(error.value)
+    assert PRODUCTION["WEBHOOK_SECRET_ENCRYPTION_KEY"] not in str(error.value)
     assert "app_api@" not in str(error.value)
 
 

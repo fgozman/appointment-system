@@ -24,6 +24,7 @@ uv run pytest                             # all tests except eval (testcontainer
 uv run pytest -m "not slow"               # fast loop
 uv run pytest -m docker                   # deployment tests that build or run images
 uv run pytest -m slow                     # slow tests, e.g. T-P2-43 against a real Keycloak container
+uv run appointments reencrypt-webhook-secrets  # after a webhook key rotation (R-07; DATABASE_URL as app_jobs)
 uv run pytest -m network                  # needs the internet: pip-audit (T-P10-03), Trivy (T-D-02); nightly
 uv run bandit -r src -c pyproject.toml    # source security scan (T-P10-03)
 uv run pytest -m eval                     # opt-in real model evaluations, never in CI
@@ -60,6 +61,7 @@ docker run --rm -v "$PWD/deploy/observability:/etc/prometheus:ro" --entrypoint p
 | `API_KEY_RATE_LIMIT_PER_MINUTE` | `600` | Requests per minute per secret key (per API process) |
 | `PUBLISHABLE_KEY_RATE_LIMIT_PER_MINUTE` | `60` | Requests per minute per publishable key (per API process) |
 | `WEBHOOK_SECRET_ENCRYPTION_KEY` | — | Base64 of 32 random bytes (`openssl rand -base64 32`); encrypts webhook signing secrets. Without it webhook endpoints cannot be created |
+| `WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS` | — | Only during a key rotation (runbook R-07): the old key, used to decrypt; `appointments reencrypt-webhook-secrets` moves every secret to the current key |
 | `PUBLIC_BASE_URL` | `http://localhost:8000` | Public API URL used for links in client messages (`{{cancel_link}}`, `{{reschedule_link}}`) |
 | `WORKER_POLL_SECONDS` | `5` | How long the worker sleeps when no job has due rows |
 | `WORKER_METRICS_PORT` | `9100` | Worker's plain-text `/metrics` (container healthcheck); `0` turns it off |

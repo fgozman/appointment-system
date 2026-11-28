@@ -5,3 +5,6 @@ useDefault = true
 [allowlist]
 description = "SOPS files hold only ciphertext; tests/deploy/test_secrets.py verifies that."
 paths = ['''^deploy/secrets/[^/]+\.sops\.yaml$''']
+# A test-only key committed in P10 T-D-19 (base64 of "0123456789abcdef" twice); tests now
+# compute their keys at runtime instead.
+regexes = ['''MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=''']

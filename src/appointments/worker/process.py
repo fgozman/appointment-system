@@ -48,7 +48,11 @@ def build(settings: Settings) -> Built:
         notices=notices,
         waitlist=Waitlist(clock, SystemRandomSource(), notices),
         webhooks=HttpWebhookSender(http),
-        secret_box=SecretBox.from_base64(key) if key else None,
+        secret_box=(
+            SecretBox.from_base64(key, previous=settings.webhook_secret_encryption_key_previous)
+            if key
+            else None
+        ),
     )
     return Built(Worker(EngineJobsDatabase(engine), deps), engine, http)
 

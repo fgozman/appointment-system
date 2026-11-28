@@ -1,5 +1,7 @@
 """Configured providers replace the unconfigured adapters (DEPLOYMENT.md 6.1)."""
 
+import base64
+
 import httpx
 
 from appointments.adapters.brevo import BrevoEmail
@@ -92,7 +94,7 @@ async def test_T_D_19_the_api_factory_blocks_the_direct_anthropic_api_in_product
         oidc_platform_issuer="https://auth.example.eu/realms/platform",
         oidc_customers_issuer="https://auth.example.eu/realms/customers",
         keycloak_admin_client_secret="s",
-        webhook_secret_encryption_key="MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+        webhook_secret_encryption_key=base64.b64encode(bytes(range(32))).decode(),  # test-only
         public_base_url="https://api.example.eu",
     )
     engine = create_async_engine(DB)
@@ -103,5 +105,29 @@ async def test_T_D_19_the_api_factory_blocks_the_direct_anthropic_api_in_product
         assert isinstance(services.chat_models.inner, RegistryChatModelFactory)
         assert services.chat_models.inner.blocked_providers == frozenset({"anthropic"})
         assert services.blocked_model_providers == frozenset({"anthropic"})
+    finally:
+        await engine.dispose()
+
+
+async def test_P10_the_api_decrypts_with_the_previous_key_during_rotation() -> None:
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from appointments.container import AppOverrides, build_services
+    from appointments.crypto import SecretBox
+
+    old = base64.b64encode(bytes(range(32))).decode()  # test-only keys
+    new = base64.b64encode(bytes(range(32, 64))).decode()
+    settings = Settings(
+        database_url=DB,
+        webhook_secret_encryption_key=new,
+        webhook_secret_encryption_key_previous=old,
+    )
+    engine = create_async_engine(DB)
+    try:
+        async with httpx.AsyncClient() as http:
+            services = build_services(settings, engine, http, AppOverrides())
+        assert services.secret_box is not None
+        sealed = SecretBox.from_base64(old).encrypt("whsec_x")
+        assert services.secret_box.decrypt(sealed) == "whsec_x"
     finally:
         await engine.dispose()

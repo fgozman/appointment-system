@@ -150,7 +150,10 @@ def build_services(
         conversations=Conversations(graph, deps),
         otp_limiter=FixedWindowRateLimiter(clock, CODE_REQUEST_WINDOW),
         secret_box=(
-            SecretBox.from_base64(settings.webhook_secret_encryption_key)
+            SecretBox.from_base64(
+                settings.webhook_secret_encryption_key,
+                previous=settings.webhook_secret_encryption_key_previous,
+            )
             if settings.webhook_secret_encryption_key
             else None
         ),

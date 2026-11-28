@@ -1,6 +1,7 @@
 """`appointments worker` (Phase 5): the worker process runs the jobs as `app_jobs`."""
 
 import asyncio
+import base64
 
 import pytest
 from typer.testing import CliRunner
@@ -118,4 +119,59 @@ async def test_P5_worker_metrics_endpoint_serves_job_counters() -> None:
         writer.close()
     finally:
         await server.stop()
+        await built.aclose()
+
+
+# --- R-07: appointments reencrypt-webhook-secrets (Phase 10) ----------------------------
+
+OLD_KEY = base64.b64encode(bytes(range(32))).decode()  # test-only keys
+NEW_KEY = base64.b64encode(bytes(range(32, 64))).decode()
+
+
+def test_P10_reencrypt_command_uses_both_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    from appointments import cli
+    from appointments.crypto import SecretBox
+
+    seen: list[tuple[str, SecretBox]] = []
+
+    async def fake(database_url: str, box: SecretBox) -> int:
+        seen.append((database_url, box))
+        return 3
+
+    monkeypatch.setenv("DATABASE_URL", UNREACHABLE_DB)
+    monkeypatch.setenv("WEBHOOK_SECRET_ENCRYPTION_KEY", NEW_KEY)
+    monkeypatch.setenv("WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS", OLD_KEY)
+    monkeypatch.setattr(cli, "reencrypt_all", fake)
+    result = runner.invoke(create_cli(), ["reencrypt-webhook-secrets"])
+    assert result.exit_code == 0, result.output
+    assert "3" in result.output
+    url, box = seen[0]
+    assert url == UNREACHABLE_DB
+    assert box.decrypt(SecretBox.from_base64(OLD_KEY).encrypt("whsec_x")) == "whsec_x"
+    assert NEW_KEY not in result.output
+    assert OLD_KEY not in result.output
+
+
+def test_P10_reencrypt_command_needs_the_current_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", UNREACHABLE_DB)
+    monkeypatch.delenv("WEBHOOK_SECRET_ENCRYPTION_KEY", raising=False)
+    result = runner.invoke(create_cli(), ["reencrypt-webhook-secrets"])
+    assert result.exit_code == 1
+    assert "WEBHOOK_SECRET_ENCRYPTION_KEY" in result.output
+
+
+async def test_P10_worker_decrypts_with_the_previous_key_during_rotation() -> None:
+    from appointments.crypto import SecretBox
+
+    settings = Settings(
+        database_url=UNREACHABLE_DB,
+        webhook_secret_encryption_key=NEW_KEY,
+        webhook_secret_encryption_key_previous=OLD_KEY,
+    )
+    built = process.build(settings)
+    try:
+        box = built.worker.deps.secret_box
+        assert box is not None
+        assert box.decrypt(SecretBox.from_base64(OLD_KEY).encrypt("whsec_x")) == "whsec_x"
+    finally:
         await built.aclose()

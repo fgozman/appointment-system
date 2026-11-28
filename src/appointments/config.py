@@ -70,6 +70,8 @@ class Settings(IdentityProviderSettings):
     publishable_key_rate_limit_per_minute: int = Field(default=60, ge=1)
     # Base64 of 32 bytes; encrypts webhook signing secrets at rest (from SOPS).
     webhook_secret_encryption_key: str | None = None
+    # During a key rotation (runbook R-07): the old key, used only to decrypt.
+    webhook_secret_encryption_key_previous: str | None = None
     # Links in client messages (DEPLOYMENT.md 6.1).
     public_base_url: str = "http://localhost:8000"
     # Seconds the worker sleeps when no job has due rows.

@@ -12,9 +12,12 @@ import typer
 from appointments.adapters.keycloak_admin import KeycloakAdmin
 from appointments.adapters.system_clock import SystemClock
 from appointments.config import IdentityProviderSettings, WorkerSettings, realm_of
+from appointments.crypto import SecretBox
+from appointments.db.session import create_engine
 from appointments.domain.clients import EMAIL_PATTERN
 from appointments.ports.identity_provider import IdentityProviderError, IdentityProviderPort
 from appointments.services.platform_admins import bootstrap_platform_admin
+from appointments.services.webhook_keys import reencrypt_webhook_secrets
 from appointments.worker import process
 
 OpenIdentityProvider = Callable[[], AbstractAsyncContextManager[IdentityProviderPort]]
@@ -41,6 +44,16 @@ def _email(value: str) -> str:
     if not EMAIL_PATTERN.match(value):
         raise typer.BadParameter("expected an email address")
     return value
+
+
+async def reencrypt_all(database_url: str, box: SecretBox) -> int:
+    """One transaction over every company (run with the worker's app_jobs connection)."""
+    engine = create_engine(database_url)
+    try:
+        async with engine.begin() as conn:
+            return await reencrypt_webhook_secrets(conn, box)
+    finally:
+        await engine.dispose()
 
 
 def create_cli(open_identity_provider: OpenIdentityProvider = open_keycloak_admin) -> typer.Typer:
@@ -81,6 +94,21 @@ def create_cli(open_identity_provider: OpenIdentityProvider = open_keycloak_admi
     ) -> None:
         """Run the job worker (reminders, notifications); DATABASE_URL connects as app_jobs."""
         asyncio.run(process.run(WorkerSettings(), once))
+
+    @app.command("reencrypt-webhook-secrets")
+    def reencrypt() -> None:
+        """Move every webhook signing secret to WEBHOOK_SECRET_ENCRYPTION_KEY (runbook R-07);
+        WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS holds the old key."""
+        settings = WorkerSettings()
+        if not settings.webhook_secret_encryption_key:
+            typer.echo("WEBHOOK_SECRET_ENCRYPTION_KEY is not set", err=True)
+            raise typer.Exit(1)
+        box = SecretBox.from_base64(
+            settings.webhook_secret_encryption_key,
+            previous=settings.webhook_secret_encryption_key_previous,
+        )
+        changed = asyncio.run(reencrypt_all(settings.database_url, box))
+        typer.echo(f"Re-encrypted {changed} webhook signing secrets.")
 
     return app
 

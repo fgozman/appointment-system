@@ -95,12 +95,15 @@ groups:
   - name: keycloak
     rules:
       - alert: KeycloakDown
-        expr: (min(up{job="keycloak"}) == 0) or (min(probe_success{job="probe_keycloak_ready"}) == 0)
+        expr: |
+          (min(up{job="keycloak"}) == 0)
+          or (min(probe_success{job="probe_keycloak_ready"}) == 0)
+          or (min(probe_success{job="probe_auth_discovery"}) == 0)
         for: 5m
         labels:
           severity: page
         annotations:
-          summary: A Keycloak node is not ready, or the cluster health check fails.
+          summary: A Keycloak node is not ready, the cluster health check fails, or auth is unreachable from outside.
           runbook: docs/runbooks/R-09-keycloak-upgrade.md
 
       - alert: KeycloakLoginErrors
@@ -138,13 +141,15 @@ groups:
       - alert: BackupMissing
         expr: |
           (time() - max(backup_last_success_timestamp_seconds{kind="base"}) > 26 * 3600)
+          or (time() - max(backup_last_success_timestamp_seconds{kind="logical"}) > 26 * 3600)
           or sum(absent(backup_last_success_timestamp_seconds{kind="base"}))
+          or sum(absent(backup_last_success_timestamp_seconds{kind="logical"}))
           or (max(pg_stat_archiver_last_archive_age) > 600)
         for: 15m
         labels:
           severity: page
         annotations:
-          summary: No base backup in 26 hours, or a WAL archive gap over 10 minutes.
+          summary: No base or logical backup in 26 hours, or a WAL archive gap over 10 minutes.
           runbook: docs/runbooks/R-04-point-in-time-restore.md
 
   - name: hosts

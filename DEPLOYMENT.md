@@ -194,6 +194,7 @@ Every third-party image is pinned to an exact version and digest in compose file
 | `BREVO_API_KEY`, `BREVO_WEBHOOK_TOKEN`, `EMAIL_FROM` | | Yes |
 | `MODEL_PROVIDER_CREDENTIALS` | per provider: AWS role or keys for Bedrock, GCP service account for Vertex, Mistral key, Ollama URL | Yes |
 | `WEBHOOK_SECRET_ENCRYPTION_KEY` | 32-byte key for encrypting webhook signing secrets | Yes |
+| `WEBHOOK_SECRET_ENCRYPTION_KEY_PREVIOUS` | only during a rotation (R-07): the old key, decrypt only | Yes |
 | `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | private URL on ops-vm | Yes (secret key) |
 | `LOG_LEVEL` | `INFO` | No |
 | `SHUTDOWN_DRAIN_SECONDS` | `10` (drain period after `SIGTERM`, section 10) | No |

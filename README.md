@@ -17,6 +17,20 @@ curl localhost:8000/health                # {"status":"ok"}
 curl localhost:8000/ready                 # 200 when the database is reachable and at head
 ```
 
+### Manual testing (local scripts)
+
+```bash
+scripts/local_up.sh        # containers, migrations, test company + admin (test realm), API in background; prints all settings
+. .local/env.sh            # TOKEN for admin@acme-clinic.test (valid 5 min; source again to refresh), API, COMPANY_ID
+scripts/local_demo.sh      # resources, a service, opening hours; then availability -> hold -> book -> cancel
+scripts/local_chat.sh      # chat with the assistant as a client (number = quick reply, /quit)
+scripts/local_up.sh stop   # stop the API (down: also the containers)
+```
+
+Free-text chat needs a model: `export ANTHROPIC_API_KEY=...` before `local_up.sh`, then run
+`local_demo.sh` (or `CHAT_MODEL=ollama:llama3.1@http://localhost:11434 scripts/local_demo.sh`).
+State lives in `.local/` (git-ignored). Test data only.
+
 ## Commands
 
 ```bash

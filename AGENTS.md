@@ -43,6 +43,9 @@ uv run pytest --cov=src --cov-report=term-missing
 uv run ruff check . && uv run ruff format --check .
 uv run mypy src                      # strict (CI: uv run mypy src tests alembic scripts)
 uv run uvicorn appointments.main:app --reload
+scripts/local_up.sh                  # manual testing: stack + test company + API in background (stop|down); writes .local/env.sh
+scripts/local_demo.sh                # manual testing: catalogue + booking walk-through (CHAT_MODEL=provider:model[@base_url] registers chat models)
+scripts/local_chat.sh                # manual testing: chat with the assistant as a client
 uv run pytest -m docker              # deployment tests that build/run images (T-D-01, T-D-13 gitleaks)
 uv run pytest -m slow                # slow tests, e.g. T-P2-43 against a real Keycloak container (needs Docker)
 uv run appointments reencrypt-webhook-secrets   # webhook key rotation (R-07), as app_jobs

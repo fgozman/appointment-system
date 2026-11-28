@@ -317,7 +317,7 @@ async def delete_checkpoints(conn: AsyncConnection, thread_ids: list[str]) -> No
     if not thread_ids:
         return
     for table in CHECKPOINT_TABLES:
-        statement = f"DELETE FROM langgraph.{table} WHERE thread_id = ANY(:threads)"  # noqa: S608 - fixed names
+        statement = f"DELETE FROM langgraph.{table} WHERE thread_id = ANY(:threads)"  # noqa: S608  # nosec B608 - fixed names
         await conn.execute(text(statement), {"threads": thread_ids})
 
 

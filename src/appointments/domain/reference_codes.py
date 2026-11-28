@@ -10,5 +10,5 @@ REFERENCE_CODE_LENGTH = 6
 REFERENCE_CODE_PATTERN = re.compile(r"^APT-[2-9A-HJ-NP-Z]{6}$")
 
 
-def generate_reference_code(random: RandomSource) -> str:
-    return "APT-" + random.choice(REFERENCE_CODE_ALPHABET, REFERENCE_CODE_LENGTH)
+def generate_reference_code(source: RandomSource) -> str:
+    return "APT-" + source.choice(REFERENCE_CODE_ALPHABET, REFERENCE_CODE_LENGTH)

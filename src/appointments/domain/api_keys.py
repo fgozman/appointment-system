@@ -23,7 +23,7 @@ SECRET_LENGTH = 30
 CHECKSUM_LENGTH = 6
 BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
-_PREFIX_BY_KIND: dict[ApiKeyKind, str] = {"secret": "apk_live_", "publishable": "apk_pub_"}
+_PREFIX_BY_KIND: dict[ApiKeyKind, str] = {"secret": "apk_live_", "publishable": "apk_pub_"}  # nosec B105 - prefixes
 _KIND_BY_TAG: dict[str, ApiKeyKind] = {"live": "secret", "pub": "publishable"}
 _FORMAT = re.compile(
     rf"apk_(?P<tag>live|pub)_(?P<key_id>[0-9A-Za-z]{{{KEY_ID_LENGTH}}})_"
@@ -61,9 +61,9 @@ def hashes_match(stored: bytes, presented: bytes) -> bool:
     return hmac.compare_digest(stored, presented)
 
 
-def generate_api_key(random: RandomSource, kind: ApiKeyKind) -> GeneratedApiKey:
-    key_id = random.choice(BASE62, KEY_ID_LENGTH)
-    body = f"{_PREFIX_BY_KIND[kind]}{key_id}_{random.choice(BASE62, SECRET_LENGTH)}"
+def generate_api_key(source: RandomSource, kind: ApiKeyKind) -> GeneratedApiKey:
+    key_id = source.choice(BASE62, KEY_ID_LENGTH)
+    body = f"{_PREFIX_BY_KIND[kind]}{key_id}_{source.choice(BASE62, SECRET_LENGTH)}"
     key = body + _checksum(body)
     return GeneratedApiKey(key=key, key_id=key_id, key_hash=hash_api_key(key))
 

@@ -53,6 +53,8 @@ dev = [
     "mypy>=1.13",
     "pyyaml>=6.0",
     "types-pyyaml>=6.0",
+    "pip-audit>=2.9",
+    "bandit[toml]>=1.8",
 ]
 
 [build-system]
@@ -87,6 +89,10 @@ mypy_path = "src"
 module = ["testcontainers.*", "jsonschema.*", "dateparser.*"]
 ignore_missing_imports = true
 
+[tool.bandit]
+# T-P10-03: src only; tests use asserts and subprocess by design.
+exclude_dirs = ["tests"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
@@ -97,6 +103,9 @@ markers = [
     "slow: long-running tests (excluded from the fast loop)",
     "eval: real model evaluations, opt-in only, never in CI",
     "docker: needs a Docker daemon to build or run images (deployment tests)",
+    "network: needs the internet (vulnerability databases, image pulls); nightly, not ci.yml",
+    "staging: runs against staging (STAGING_* variables) or a local staging-like stack",
+    "drill: scheduled restore drill (DEPLOYMENT.md 14)",
 ]
 
 [tool.coverage.run]

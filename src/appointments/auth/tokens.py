@@ -20,7 +20,7 @@ from appointments.ports.jwks import JwksSource
 logger = logging.getLogger(__name__)
 
 LEEWAY = timedelta(seconds=60)
-ACCESS_TOKEN_TYP = "Bearer"  # noqa: S105 - Keycloak token kind, not a secret
+ACCESS_TOKEN_TYP = "Bearer"  # noqa: S105  # nosec B105 - Keycloak token kind, not a secret
 RealmName = Literal["platform", "customers"]
 
 

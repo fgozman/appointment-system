@@ -32,7 +32,7 @@ def render(worker: Counted) -> str:
 
 
 class MetricsServer:
-    def __init__(self, worker: Counted, host: str = "0.0.0.0", port: int = 9100) -> None:  # noqa: S104 - private network, never published
+    def __init__(self, worker: Counted, host: str = "0.0.0.0", port: int = 9100) -> None:  # noqa: S104  # nosec B104 - private network, never published
         self._worker = worker
         self._host = host
         self._port = port

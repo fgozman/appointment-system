@@ -45,6 +45,8 @@ uv run mypy src                      # strict (CI: uv run mypy src tests alembic
 uv run uvicorn appointments.main:app --reload
 uv run pytest -m docker              # deployment tests that build/run images (T-D-01, T-D-13 gitleaks)
 uv run pytest -m slow                # slow tests, e.g. T-P2-43 against a real Keycloak container (needs Docker)
+uv run pytest -m network             # needs the internet: pip-audit (T-P10-03), Trivy (T-D-02); nightly
+uv run bandit -r src -c pyproject.toml   # source security scan (T-P10-03)
 uv run python scripts/export_openapi.py openapi.json   # generate + validate the OpenAPI document
 docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse HEAD) -t appointments:dev .
 docker compose --profile langfuse up -d   # local Langfuse (traces), 127.0.0.1:3000; mailpit: --profile mail

@@ -33,7 +33,7 @@ EventType = Literal[
     "waitlist.offer_accepted",
     "waitlist.offer_expired",
 ]
-SECRET_PREFIX = "whsec_"  # noqa: S105 - a prefix, not a secret
+SECRET_PREFIX = "whsec_"  # noqa: S105  # nosec B105 - a prefix, not a secret
 SECRET_LENGTH = 40
 
 

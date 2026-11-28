@@ -24,6 +24,8 @@ uv run pytest                             # all tests except eval (testcontainer
 uv run pytest -m "not slow"               # fast loop
 uv run pytest -m docker                   # deployment tests that build or run images
 uv run pytest -m slow                     # slow tests, e.g. T-P2-43 against a real Keycloak container
+uv run pytest -m network                  # needs the internet: pip-audit (T-P10-03), Trivy (T-D-02); nightly
+uv run bandit -r src -c pyproject.toml    # source security scan (T-P10-03)
 uv run pytest -m eval                     # opt-in real model evaluations, never in CI
 uv run pytest --cov=src --cov-report=term-missing
 uv run ruff check . && uv run ruff format --check .

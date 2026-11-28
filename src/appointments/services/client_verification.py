@@ -30,7 +30,7 @@ TOKEN_TTL = timedelta(minutes=60)
 MAX_ATTEMPTS = 5
 CODES_PER_WINDOW = 3  # per phone or email (SPEC 10.1 rate limits), counted per API process
 CODE_REQUEST_WINDOW = timedelta(minutes=10)
-TOKEN_PREFIX = "ctk_"  # noqa: S105 - a public prefix, not a secret
+TOKEN_PREFIX = "ctk_"  # noqa: S105  # nosec B105 - a public prefix, not a secret
 TOKEN_SECRET_LENGTH = 43  # base62, ~256 bits
 
 CodeChannel = Literal["sms", "whatsapp", "email"]
@@ -66,8 +66,8 @@ def token_hash(token: str) -> bytes:
     return hashlib.sha256(token.encode()).digest()
 
 
-def _random_uuid(random: RandomSource) -> uuid.UUID:
-    return uuid.UUID(hex=random.choice("0123456789abcdef", 32), version=4)
+def _random_uuid(source: RandomSource) -> uuid.UUID:
+    return uuid.UUID(hex=source.choice("0123456789abcdef", 32), version=4)
 
 
 async def request_code(

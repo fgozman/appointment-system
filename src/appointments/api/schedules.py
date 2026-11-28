@@ -22,7 +22,8 @@ _HH_MM = re.compile(r"^(\d{2}):(\d{2})$")
 
 def to_minutes(value: str) -> int:
     match = _HH_MM.match(value)
-    assert match is not None  # noqa: S101 - guaranteed by the ClockTime pattern
+    if match is None:  # the ClockTime pattern guarantees a match
+        raise ValueError(f"not a clock time: {value!r}")
     return int(match[1]) * 60 + int(match[2])
 
 

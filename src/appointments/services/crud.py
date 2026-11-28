@@ -21,7 +21,8 @@ _NONE: Constraints = {}
 
 def _table(model: type[DeclarativeBase]) -> Table:
     table = model.__table__
-    assert isinstance(table, Table)  # noqa: S101 - declarative models always map a Table
+    if not isinstance(table, Table):  # declarative models always map a Table
+        raise TypeError(f"{model.__name__} does not map a Table")
     return table
 
 

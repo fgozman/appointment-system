@@ -48,6 +48,7 @@ uv run pytest -m slow                # slow tests, e.g. T-P2-43 against a real K
 uv run pytest -m network             # needs the internet: pip-audit (T-P10-03), Trivy (T-D-02); nightly
 uv run bandit -r src -c pyproject.toml   # source security scan (T-P10-03)
 uv run python scripts/export_openapi.py openapi.json   # generate + validate the OpenAPI document
+uv run python scripts/render_config.py realms --env staging --domain staging.example.eu --out /tmp/realms   # per-environment realm files (also: env, prometheus)
 docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse HEAD) -t appointments:dev .
 docker compose --profile langfuse up -d   # local Langfuse (traces), 127.0.0.1:3000; mailpit: --profile mail
 docker run --rm -v "$PWD/deploy/observability:/etc/prometheus:ro" --entrypoint promtool prom/prometheus:v3.16.0 test rules /etc/prometheus/alerts_test.yml   # T-D-15

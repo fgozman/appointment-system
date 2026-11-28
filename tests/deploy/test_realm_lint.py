@@ -1,10 +1,13 @@
-"""T-P2-44: lint of the production realm exports (SPEC 10.4, BR-21)."""
+"""T-P2-44: lint of the production realm exports (SPEC 10.4, BR-21), as in git and as the
+deploy renders them for production (scripts/render_config.py realms, Phase 10)."""
 
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from scripts import render_config
 
 KEYCLOAK_DIR = Path(__file__).resolve().parents[2] / "deploy" / "keycloak"
 PRODUCTION_REALMS = {
@@ -14,9 +17,16 @@ PRODUCTION_REALMS = {
 AUDIENCE = "appointments-api"
 
 
-def _realm(file: str) -> dict[str, Any]:
-    realm: dict[str, Any] = json.loads((KEYCLOAK_DIR / file).read_text())
+def _realm(file: str, directory: Path = KEYCLOAK_DIR) -> dict[str, Any]:
+    realm: dict[str, Any] = json.loads((directory / file).read_text())
     return realm
+
+
+@pytest.fixture(scope="module")
+def rendered_production(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    out = tmp_path_factory.mktemp("realms")
+    render_config.render_realms("production", "appointments.example.eu", out)
+    return out
 
 
 def _scopes(realm: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -31,10 +41,14 @@ def _people_clients(realm: dict[str, Any]) -> list[dict[str, Any]]:
     return [c for c in realm["clients"] if not c.get("serviceAccountsEnabled")]
 
 
-@pytest.fixture(params=sorted(PRODUCTION_REALMS))
-def realm(request: pytest.FixtureRequest) -> dict[str, Any]:
-    realm = _realm(request.param)
-    assert realm["realm"] == PRODUCTION_REALMS[request.param]
+@pytest.fixture(
+    params=[(source, file) for source in ("git", "rendered") for file in sorted(PRODUCTION_REALMS)],
+    ids=lambda p: f"{p[0]}-{p[1]}",
+)
+def realm(request: pytest.FixtureRequest, rendered_production: Path) -> dict[str, Any]:
+    source, file = request.param
+    realm = _realm(file, KEYCLOAK_DIR if source == "git" else rendered_production)
+    assert realm["realm"] == PRODUCTION_REALMS[file]
     return realm
 
 

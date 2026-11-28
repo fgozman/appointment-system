@@ -31,6 +31,7 @@ uv run pytest --cov=src --cov-report=term-missing
 uv run ruff check . && uv run ruff format --check .
 uv run mypy src tests alembic scripts     # strict
 uv run python scripts/export_openapi.py openapi.json   # generate + validate OpenAPI 3.1
+uv run python scripts/render_config.py realms --env staging --domain staging.example.eu --out /tmp/realms   # per-environment realm files (also: env, prometheus)
 docker build -f deploy/docker/app.Dockerfile --build-arg GIT_SHA=$(git rev-parse HEAD) -t appointments:dev .
 docker compose --profile langfuse up -d   # local Langfuse on 127.0.0.1:3000 (LANGFUSE_PORT)
 docker compose --profile mail up -d mailpit   # local mail catcher, UI on 127.0.0.1:8025

@@ -256,6 +256,7 @@ Keycloak and Langfuse each use their own role, limited to their database.
 - **Realms as code:** `deploy/keycloak/platform-realm.json`, `customers-realm.json` (production), `test-realm.json` (local, CI, staging only).
   - First production start: no import; the pipeline runs `keycloak-config-cli` to create realms.
   - Every later change: `keycloak-config-cli` applies the realm files idempotently in the deploy pipeline (users are never managed through these files).
+  - The files in git hold local URLs (dev's `--import-realm` and T-P2-43 use them as they are); the deploy renders copies with the environment's URLs (`scripts/render_config.py realms`: `http://localhost:8000` → `https://api.<domain>`, `http://localhost:3000` → `https://langfuse.<domain>`; any other `localhost` fails; production gets no `test-realm`). Placeholders are not used because Keycloak's import (`${VAR}`) and keycloak-config-cli (`$(env:VAR)`) disagree on the syntax. T-P2-44 lints both the git and the rendered production files.
   - Changes made in the admin console must be exported back to git; the next deploy overwrites drift.
 - **Admin access:** admin console only over VPN (`/admin` blocked at the edge). The temporary bootstrap admin is replaced by named, MFA-protected admins (runbook R-02).
 - **API service accounts:** one confidential client per realm (`appointments-admin`, client-credentials only) with only the realm-management roles needed: `platform` realm `manage-users`, `view-users`, `query-users`; `customers` realm the same plus `manage-organizations`, `view-organizations` (Keycloak 26.7+). No `view-realm` or `manage-realm`. The client carries the `kc-admin-api` client scope (admin API audience, required by Keycloak 26.8+) and a client-role mapper. Its service-account user and role mappings are the only users defined in realm files. Secrets in SOPS, never in the realm files.
@@ -352,7 +353,7 @@ Application metrics (Phase 9, `src/appointments/observability/metrics.py`, Prome
 | `CertExpiry` | Certificate expires in < 14 days |
 | `ModelErrors` | Model call failures > 5% or escalation rate doubles |
 
-Alert rules have `promtool` unit tests (T-D-15). Grafana dashboards are provisioned from `deploy/observability/dashboards/` (as code).
+`prometheus.yml` names `example.eu` and the app VMs `app-vm-1`/`app-vm-2`; the deploy renders it per environment (`scripts/render_config.py prometheus`: the domain, and on staging the `api-1`/`api-2`, `worker-1`/`worker-2`, `keycloak-1`/`keycloak-2` containers) and mounts it as `PROMETHEUS_CONFIG`. Alert rules have `promtool` unit tests (T-D-15). Grafana dashboards are provisioned from `deploy/observability/dashboards/` (as code).
 
 ---
 

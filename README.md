@@ -4,6 +4,78 @@ Multi-tenant appointment platform: a Web API (FastAPI + PostgreSQL 16 + LangGrap
 Behaviour is specified in [`SPEC.md`](SPEC.md), operations in [`DEPLOYMENT.md`](DEPLOYMENT.md),
 working rules in [`AGENTS.md`](AGENTS.md).
 
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph callers[Callers]
+        people["People<br/>(platform admins, company users)"]
+        apiclients["API clients<br/>(apk_ keys)"]
+        providers_in["Twilio / Brevo<br/>callbacks"]
+    end
+
+    keycloak["Keycloak<br/>realms: platform, customers"]
+    edge["Edge<br/>load balancer / Caddy (TLS)"]
+
+    subgraph app["api (FastAPI, src/appointments)"]
+        mw["middleware<br/>request id, rate limits, problem+json"]
+        auth["auth/<br/>JWT (JWKS) or API key → Principal"]
+        routes["api/<br/>thin route handlers + scopes"]
+        services["services/<br/>use cases"]
+        domain["domain/<br/>pure rules: slots, policies,<br/>appointment state machine"]
+        conv["conversation/<br/>LangGraph graph"]
+        ports["ports/<br/>Clock, Random, Messaging, Email,<br/>ChatModel, IdentityProvider, Webhooks"]
+    end
+
+    worker["worker<br/>reminders, holds, waitlist, sessions,<br/>notifications (outbox), webhooks, retention"]
+
+    subgraph pg["PostgreSQL 16"]
+        tenant[("tenant tables<br/>RLS on app.company_id")]
+        platform[("platform tables")]
+        lg[("schema langgraph<br/>checkpoints")]
+    end
+
+    subgraph ext[External services]
+        twilio[Twilio WhatsApp/SMS]
+        brevo[Brevo email]
+        models["Chat models<br/>(model registry)"]
+        hooks[Company webhooks]
+    end
+
+    langfuse[Langfuse traces]
+    prom[Prometheus]
+
+    people -- sign in --> keycloak
+    people -- Bearer JWT --> edge
+    apiclients -- Bearer apk_… --> edge
+    providers_in --> edge
+    edge --> mw --> auth --> routes --> services
+    auth -. JWKS .-> keycloak
+    services --> domain
+    services --> conv
+    conv --> services
+    services --> ports
+    conv --> ports
+    services -- "app_api (SET LOCAL app.company_id)" --> tenant
+    services -- app_platform --> platform
+    conv --> lg
+    worker -- "app_jobs (SKIP LOCKED)" --> tenant
+    worker --> ports
+    ports --> twilio & brevo & models & hooks
+    ports -- admin API --> keycloak
+    conv -. spans .-> langfuse
+    prom -. /metrics .-> app & worker
+```
+
+- People get access tokens from Keycloak; API keys are created by company admins. Both become one
+  `Principal` (type, subject, company, scopes); the company comes only from it.
+- Booking integrity is enforced in the database (exclusion constraint, locking trigger, checks, RLS).
+- Every external system sits behind a port in `src/appointments/ports/` with adapters in
+  `src/appointments/adapters/` (fakes in `tests/fakes/`).
+- The worker sends what the API queued in the same transaction (outbox), so the API never calls
+  Twilio, Brevo or webhooks inline.
+- Deployed layout (VMs, managed PostgreSQL, ops VM): [`DEPLOYMENT.md`](DEPLOYMENT.md) section 3.
+
 ## Quick start (local)
 
 ```bash
@@ -192,6 +264,67 @@ The graph (`src/appointments/conversation/`) is checkpointed per session thread 
 (`DATABASE_URL`, schema `langgraph`). Send `X-Client-Token` when starting to let a verified client
 see and reschedule an existing appointment. Idle sessions expire after `session_idle_minutes`
 (worker job `sessions`); three unrecognised messages or the turn limit hand the session to staff.
+
+One graph run per client turn (`src/appointments/conversation/graph.py`, SPEC 12.1):
+
+```mermaid
+flowchart TD
+    start([START: client turn]) --> route_input{route_input}
+    route_input -- "greeting, quick reply,<br/>booking-field answer" --> booking_actions
+    route_input -- free text --> detect_language
+    route_input -- turn limit reached --> handoff_summary
+
+    detect_language["detect_language<br/>lingua; model: detect_language_fallback"] --> after_detection{pivot language?}
+    after_detection -- yes --> translate_pivot["translate_pivot<br/>model: client text → English"]
+    after_detection -- no --> understand_message
+    translate_pivot --> understand_message
+
+    understand_message["understand_message<br/>model, structured output (SPEC 12.2);<br/>retry once, then escalation model"] --> after_understanding{escalation failed?}
+    after_understanding -- yes --> handoff_summary
+    after_understanding -- no --> resolve_and_match
+
+    resolve_and_match["resolve_and_match<br/>dateparser in company zone, rapidfuzz;<br/>model: match_service_fallback"] --> route_by_intent{intent}
+    route_by_intent -- question --> answer_question["answer_question<br/>model picks a FAQ entry"]
+    route_by_intent -- "book / cancel /<br/>reschedule / other" --> booking_actions
+
+    booking_actions["booking_actions<br/>code only: calls booking services<br/>(hold, book, reschedule, waitlist)"] --> after_booking{handoff reason?}
+    after_booking -- "3 unrecognised turns" --> handoff_summary
+    after_booking -- no --> write_reply
+
+    answer_question --> write_reply
+    handoff_summary["handoff_summary<br/>model summary for staff,<br/>inbox item, holds released"] --> write_reply
+
+    write_reply["write_reply<br/>fixed templates (en, ro);<br/>pivot: translate back; other: model"] --> done([END])
+
+    checkpoint[("AsyncPostgresSaver<br/>schema langgraph,<br/>thread = graph_thread_id")]
+    done -.-> checkpoint
+```
+
+Each node gets its model from the registry by node name through `ChatModelFactory` (masked
+input: `sensitive` values and 6-digit numbers never reach a model) and runs in its own trace
+span. Models never write to the database: `booking_actions` calls the same services as the API.
+Replies to reminders and waitlist offers are handled outside the graph (`classify_reply`).
+
+```mermaid
+sequenceDiagram
+    participant C as Client (API or WhatsApp/SMS)
+    participant R as api/sessions
+    participant S as services/sessions
+    participant G as LangGraph graph
+    participant DB as PostgreSQL
+    participant M as Chat model
+    C->>R: POST /v1/sessions/{id}/messages
+    R->>S: message(principal.company, text | quick_reply_id)
+    S->>DB: lock open session, count turn, record message
+    S->>G: ainvoke(state, thread_id)
+    loop each node
+        G->>M: structured call (masked, no open transaction)
+        G->>DB: short tenant transaction via services
+    end
+    G->>DB: checkpoint (schema langgraph)
+    S->>DB: record replies and session status
+    S-->>C: SessionTurn (messages, quick replies, slots, summary)
+```
 
 Model evaluations (opt-in, real models, test data only, never in CI):
 

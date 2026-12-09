@@ -40,7 +40,9 @@ but missing here.
 Model providers read their standard variables through LangChain: `OPENAI_API_KEY`
 (`openai_compatible`), `AWS_REGION` and AWS credentials (`bedrock`), `GOOGLE_CLOUD_PROJECT`,
 `GOOGLE_CLOUD_LOCATION` and Google credentials (`vertex`). `EVAL_MODELS` is read by
-`pytest -m eval` only.
+`pytest -m eval` only. `CHAT_MODEL` (`provider:model[@base_url]`) is read by
+`scripts/local_demo.sh` only: it registers that model for every conversation node (default
+`anthropic:claude-haiku-5-5` when `ANTHROPIC_API_KEY` is set, otherwise none).
 
 ## Compose files and the Caddyfile (`deploy/compose/`, `deploy/caddy/`)
 

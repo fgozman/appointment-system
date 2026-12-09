@@ -93,18 +93,18 @@ echo "sub=$SUB organization=$ORG_ALIAS ($ORG_ID)"
 # --- 4. Company and company admin matching the token -------------------------------------
 step "4. Creating company '$ORG_ALIAS' and its admin user"
 psql_local() { docker compose exec -T postgres psql -U appointments -d appointments -At -v ON_ERROR_STOP=1 "$@"; }
-psql_local >/dev/null <<SQL
+psql_local -v alias="$ORG_ALIAS" -v org_id="$ORG_ID" -v sub="$SUB" -v email="$EMAIL" >/dev/null <<'SQL'
 WITH company AS (
   INSERT INTO companies (name, slug, default_language, idp_organization_id)
-  VALUES ('Acme Clinic', '$ORG_ALIAS', 'en', '$ORG_ID')
+  VALUES ('Acme Clinic', :'alias', 'en', :'org_id')
   ON CONFLICT (slug) DO UPDATE SET idp_organization_id = EXCLUDED.idp_organization_id
   RETURNING id
 )
 INSERT INTO company_users (company_id, idp_subject, email, roles, status)
-SELECT id, '$SUB', '$EMAIL', ARRAY['company_admin'], 'active' FROM company
+SELECT id, :'sub', :'email', ARRAY['company_admin'], 'active' FROM company
 ON CONFLICT (company_id, email) DO UPDATE SET idp_subject = EXCLUDED.idp_subject, status = 'active';
 SQL
-COMPANY_ID=$(psql_local -c "SELECT id FROM companies WHERE slug = '$ORG_ALIAS'")
+COMPANY_ID=$(psql_local -v alias="$ORG_ALIAS" <<<"SELECT id FROM companies WHERE slug = :'alias'")
 echo "company_id=$COMPANY_ID"
 
 # --- 5. API ------------------------------------------------------------------------------

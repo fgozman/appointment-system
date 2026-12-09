@@ -45,8 +45,11 @@ show "$TURN"
 while [[ $SESSION_STATUS == open ]]; do
   read -r -p "you: " INPUT || break
   [[ -z $INPUT ]] && continue
+  # Tokens live 5 minutes: refresh before every call.
+  TOKEN=$(get_token)
   if [[ $INPUT == /quit ]]; then
-    post "/v1/sessions/$SESSION_ID/close" '{}' | jq -r '"session \(.status)"'
+    post "/v1/sessions/$SESSION_ID/close" '{}' |
+      jq -er 'if .status and (.code | not) then "session \(.status)" else error("close failed: \(tojson)") end'
     exit 0
   fi
   if [[ $INPUT =~ ^[0-9]+$ ]] && ((INPUT >= 1 && INPUT <= ${#REPLY_IDS[@]})); then
@@ -54,8 +57,6 @@ while [[ $SESSION_STATUS == open ]]; do
   else
     BODY=$(jq -n --arg t "$INPUT" '{text: $t}')
   fi
-  # Tokens live 5 minutes: refresh before every turn.
-  TOKEN=$(get_token)
   show "$(post "/v1/sessions/$SESSION_ID/messages" "$BODY")"
 done
 echo "session $SESSION_STATUS"

@@ -17,9 +17,10 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 
-# api METHOD PATH [JSON]: prints the call and the response; the body goes to $BODY.
+# api METHOD PATH [JSON] [EXPECTED_STATUS]: prints the call and the response; the body goes
+# to $BODY. Stops the demo unless the status is EXPECTED_STATUS (default: any 2xx).
 api() {
-  local method=$1 path=$2 data=${3:-} status
+  local method=$1 path=$2 data=${3:-} expected=${4:-2..} status
   printf '\033[1m%s %s\033[0m %s\n' "$method" "$path" "$data"
   local args=(-s -o "$ROOT/.local/last.json" -w '%{http_code}' -X "$method"
     -H "Authorization: Bearer $TOKEN" "$API$path")
@@ -28,6 +29,10 @@ api() {
   BODY=$(cat "$ROOT/.local/last.json")
   printf '  -> %s ' "$status"
   if [[ -n $BODY ]]; then jq -c . <<<"$BODY" | cut -c1-400; else echo; fi
+  if [[ ! $status =~ ^${expected}$ ]]; then
+    printf '\033[1;31mexpected HTTP %s from %s %s, got %s\033[0m\n' "$expected" "$method" "$path" "$status" >&2
+    exit 1
+  fi
 }
 
 # --- A. Catalogue ------------------------------------------------------------------------
@@ -96,7 +101,7 @@ HOLD_ID=$(jq -r .id <<<"$BODY")
 
 step "C3. Another client tries the same slot -> 409 slot_taken with alternatives"
 api POST /v1/holds "{\"service_id\":\"$SID\",\"resource_id\":\"$RID\",\"start\":\"$START\",
-  \"client\":{\"email\":\"other@example.invalid\"}}"
+  \"client\":{\"email\":\"other@example.invalid\"}}" 409
 
 step "C4. Book the hold (POST /v1/appointments)"
 api POST /v1/appointments "{\"hold_id\":\"$HOLD_ID\",\"consents\":[\"sms\"]}"

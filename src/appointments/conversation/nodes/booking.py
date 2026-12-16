@@ -185,8 +185,16 @@ async def _on_field_answer(turn: Turn, answer: str) -> None:
     await _advance(turn)
 
 
+# A typed answer to the waitlist offer (A1) acts as its quick reply.
+WAITLIST_CHOICES = {"join_waitlist": "waitlist:join", "decline": "waitlist:no"}
+
+
 async def _on_understanding(turn: Turn) -> None:
     understanding = turn.state.get("understanding")
+    quick_id = _offered_choice(turn, understanding)
+    if quick_id is not None:
+        await _on_quick_reply(turn, quick_id)
+        return
     if understanding is None or not _recognised(turn, understanding):
         count = int(turn.state.get("unrecognised") or 0) + 1
         turn.set(unrecognised=count)
@@ -200,6 +208,13 @@ async def _on_understanding(turn: Turn) -> None:
         return
     await _release(turn)
     await _advance(turn)
+
+
+def _offered_choice(turn: Turn, understanding: dict[str, Any] | None) -> str | None:
+    """The quick reply a typed waitlist answer stands for, if the pending prompt offers it."""
+    quick_id = WAITLIST_CHOICES.get((understanding or {}).get("reply_choice") or "")
+    offered = {q["id"] for q in (turn.state.get("prompt") or {}).get("quick_replies", [])}
+    return quick_id if quick_id in offered else None
 
 
 def _not_understood(turn: Turn) -> None:

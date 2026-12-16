@@ -89,3 +89,18 @@ async def test_T_P8_02_unavailable_model_goes_straight_to_escalation() -> None:
 
     assert update["understanding"]["intent"] == "book"
     assert len(models.model.calls) == 1
+
+
+async def test_T_P8_02_waitlist_answers_are_reply_choices() -> None:
+    models = FakeChatModelFactory()
+    models.model.script(
+        {**VALID, "intent": "other", "reply_choice": "join_waitlist"},
+        {**VALID, "intent": "other", "reply_choice": "decline"},
+    )
+
+    joined = await understand_message(_state("O sa astept"), models)
+    declined = await understand_message(_state("Nu, mulțumesc"), models)
+
+    assert joined["understanding"]["reply_choice"] == "join_waitlist"
+    assert declined["understanding"]["reply_choice"] == "decline"
+    assert "join_waitlist" in models.model.calls[0].system

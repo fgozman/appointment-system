@@ -23,6 +23,7 @@ from appointments.ports.chat_model import (
 log = logging.getLogger(__name__)
 NODE = "understand_message"
 Intent = Literal["book", "cancel", "reschedule", "question", "reminder_reply", "other"]
+ReplyChoice = Literal["confirm", "cancel", "reschedule", "join_waitlist", "decline"]
 SYSTEM = """You read one message a client sent to a company that takes appointments.
 Extract, without inventing anything:
 - intent: book, cancel, reschedule, question, reminder_reply or other;
@@ -35,7 +36,10 @@ Extract, without inventing anything:
 - party_size: number of people if said;
 - booking_fields: values for these keys if given: {fields};
 - reference_code: an appointment reference like APT-XXXXXX;
-- reply_choice: confirm, cancel or reschedule when answering a reminder;
+- reply_choice: confirm, cancel or reschedule when answering a reminder or a booking
+  summary; join_waitlist when the client would rather wait for a time to free up or asks
+  for the waitlist (e.g. "o să aștept", "I'll wait"); decline when the client turns down
+  what was offered (e.g. "nu, mulțumesc", "no thanks");
 - confidence: 0 to 1.
 Use null for anything not in the message. The message may be in any language.
 The company's services: {services}."""
@@ -53,7 +57,7 @@ class Understanding(BaseModel):
     party_size: Annotated[int, Field(ge=1, le=1000)] | None = None
     booking_fields: dict[str, str] = Field(default_factory=dict)
     reference_code: str | None = None
-    reply_choice: Literal["confirm", "cancel", "reschedule"] | None = None
+    reply_choice: ReplyChoice | None = None
     confidence: float = Field(ge=0, le=1)
 
 

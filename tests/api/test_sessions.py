@@ -237,6 +237,45 @@ async def test_T_P8_06_no_availability_offers_nearest_and_waitlist(chat: Chat, d
     assert [n.template_key for n in notes] == ["waitlist_joined"]
 
 
+async def test_T_P8_06_typed_wish_to_wait_joins_the_waitlist(chat: Chat, desk: Desk) -> None:
+    await chat.start(language="ro")
+    await chat.say("cardio miercuri", understood(service_text="cardio", date_phrase="miercuri"))
+
+    joined = await chat.say("O sa astept", understood(intent="other", reply_choice="join_waitlist"))
+
+    assert joined["session"]["status"] == "closed"
+    assert "lista de așteptare" in text_of(joined)
+    entries = await _rows(desk, "SELECT * FROM waitlist_entries WHERE company_id = :c")
+    assert len(entries) == 1
+
+
+async def test_T_P8_06_typed_no_declines_the_waitlist(chat: Chat, desk: Desk) -> None:
+    await chat.start(language="en")
+    await chat.say(
+        "cardio on Wednesday", understood(service_text="cardio", date_phrase="Wednesday")
+    )
+
+    declined = await chat.say("no thanks", understood(intent="other", reply_choice="decline"))
+
+    assert declined["session"]["status"] == "open"
+    assert "anything else" in text_of(declined)
+    assert await _rows(desk, "SELECT * FROM waitlist_entries WHERE company_id = :c") == []
+
+
+async def test_T_P8_06_waitlist_choice_without_a_waitlist_offer_is_not_understood(
+    chat: Chat, desk: Desk
+) -> None:
+    await chat.start(language="en")
+    found = await chat.say("cardio", understood(service_text="cardio"))
+    assert "waitlist:join" not in reply_ids(found)  # free slots: no waitlist offered
+
+    again = await chat.say("I'll wait", understood(intent="other", reply_choice="join_waitlist"))
+
+    assert "did not understand" in text_of(again)
+    assert again["slots"] == found["slots"]
+    assert await _rows(desk, "SELECT * FROM waitlist_entries WHERE company_id = :c") == []
+
+
 async def test_T_P8_06_nothing_free_at_all_offers_only_the_waitlist(chat: Chat, desk: Desk) -> None:
     await desk.set_service(max_horizon_days=7)
     for minutes in range(0, 180, 30):

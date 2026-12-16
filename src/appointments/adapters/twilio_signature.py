@@ -18,7 +18,8 @@ def signature(auth_token: str, url: str, params: Mapping[str, str]) -> str:
 def is_valid(auth_token: str, url: str, params: Mapping[str, str], header: str | None) -> bool:
     if not auth_token or not header:
         return False
-    return hmac.compare_digest(signature(auth_token, url, params), header)
+    # bytes: compare_digest refuses non-ASCII str (headers decode as latin-1)
+    return hmac.compare_digest(signature(auth_token, url, params).encode(), header.encode())
 
 
 def sender(from_field: str) -> tuple[str, str] | None:

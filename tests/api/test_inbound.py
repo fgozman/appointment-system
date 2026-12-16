@@ -84,6 +84,7 @@ async def test_T_P5_15_sms_keyword_reply_is_routed(
     [
         None,  # missing
         {"X-Twilio-Signature": "bm90IGEgc2lnbmF0dXJl"},
+        {"X-Twilio-Signature": "\u00e9".encode("latin-1")},  # non-ASCII
         "wrong-token",
         "tampered",
     ],
@@ -169,6 +170,15 @@ async def test_T_P5_15_brevo_token_checked_and_events_applied(
         headers={"Authorization": f"Bearer {BREVO_TOKEN}"},
     )
     assert ignored.status_code == 204
+
+
+async def test_T_P5_15_brevo_token_with_non_ascii_characters_is_refused(
+    api: httpx.AsyncClient,
+) -> None:
+    headers = {b"Authorization": "Bearer \u00e9".encode("latin-1")}
+    refused = await api.post(BREVO, json={"event": "delivered"}, headers=headers)
+    assert refused.status_code == 403
+    assert refused.json()["code"] == "unauthorized"
 
 
 async def test_T_P5_15_unconfigured_providers_refuse_callbacks(

@@ -116,7 +116,8 @@ async def brevo_event(
     """Email delivered, opened (counts as delivered) or bounced (falls back)."""
     token = settings.brevo_webhook_token
     scheme, _, given = (authorization or "").partition(" ")
-    if not token or scheme != "Bearer" or not hmac.compare_digest(given, token):
+    # bytes: compare_digest refuses non-ASCII str (headers decode as latin-1)
+    if not token or scheme != "Bearer" or not hmac.compare_digest(given.encode(), token.encode()):
         raise _refused()
     status = BREVO_EVENTS.get(str(event.get("event", "")))
     message_id = event.get("message-id")

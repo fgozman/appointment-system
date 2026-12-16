@@ -19,6 +19,8 @@ EN: dict[str, str] = {
     "nearest_slots_or_waitlist": "There is nothing free then. Pick one of the nearest free "
     "times for {service} ({time_zone}){fee}, or join the waitlist and we will message you "
     'when a time frees up. You can also write another day (e.g. "Friday afternoon"):',
+    "nearest_slots": "We have no appointment times then. The nearest free times for "
+    '{service} ({time_zone}){fee}. You can also write another day (e.g. "Friday afternoon"):',
     "no_slots": "There are no free times for {service} at the moment.",
     "offer_waitlist": "Would you like to join the waitlist? We will message you when a "
     "time frees up.",
@@ -62,6 +64,7 @@ EN: dict[str, str] = {
     "client_limit": "You already have the most active appointments allowed for this service.",
     "client_restricted": "Online booking is not available for you. {detail}",
     "waitlist_limit": "You are already on the most waitlists allowed.",
+    "outside_schedule": "There are no appointment times in that period.",
     "booking_window": "That time can no longer be booked.",
 }
 
@@ -79,6 +82,8 @@ RO: dict[str, str] = {
     "apropiate ore libere pentru {service} ({time_zone}){fee} sau intrați pe lista de "
     "așteptare și vă scriem când se eliberează o oră. Puteți scrie și altă zi "
     "(ex. „vineri după-amiază”):",
+    "nearest_slots": "Nu avem ore de programare atunci. Cele mai apropiate ore libere pentru "
+    "{service} ({time_zone}){fee}. Puteți scrie și altă zi (ex. „vineri după-amiază”):",
     "no_slots": "Momentan nu sunt ore libere pentru {service}.",
     "offer_waitlist": "Doriți să intrați pe lista de așteptare? Vă scriem când se "
     "eliberează o oră.",
@@ -123,6 +128,7 @@ RO: dict[str, str] = {
     "client_limit": "Aveți deja numărul maxim de programări active pentru acest serviciu.",
     "client_restricted": "Programarea online nu vă este disponibilă. {detail}",
     "waitlist_limit": "Sunteți deja pe numărul maxim de liste de așteptare.",
+    "outside_schedule": "Nu avem ore de programare în acea perioadă.",
     "booking_window": "Ora aceasta nu mai poate fi programată.",
 }
 

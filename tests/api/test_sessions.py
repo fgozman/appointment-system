@@ -28,6 +28,12 @@ async def _appointments(desk: Desk) -> list[Any]:
     return await _rows(desk, "SELECT * FROM appointments WHERE company_id = :c ORDER BY period")
 
 
+async def _book_out(desk: Desk, day: Any) -> None:
+    """Every scheduled time of the day (09:00-12:00) taken by other clients."""
+    for minutes in range(0, 180, 30):
+        await desk.booked(local(day, 9 + minutes // 60, minutes % 60))
+
+
 # --- T-P8-05: Flow A happy path ---------------------------------------------------------------
 
 
@@ -319,8 +325,7 @@ async def test_T_P8_05_nearest_times_offer_the_day_after_them(chat: Chat, desk: 
         "cardio on Wednesday", understood(service_text="cardio", date_phrase="Wednesday")
     )
     assert "another day" in text_of(asked)
-    ids = reply_ids(asked)
-    assert ids[-3:] == ["day:2026-03-10", "waitlist:join", "waitlist:no"]
+    assert reply_ids(asked)[-1] == "day:2026-03-10"  # Wednesday is closed: no waitlist
     later = await chat.pick("day:2026-03-10")
     assert utc(later["slots"][0]["start"]) == local(NEXT_TUESDAY, 9)
     assert "waitlist:join" not in reply_ids(later)
@@ -330,12 +335,13 @@ async def test_T_P8_05_nearest_times_offer_the_day_after_them(chat: Chat, desk: 
 
 
 async def test_T_P8_06_no_availability_offers_nearest_and_waitlist(chat: Chat, desk: Desk) -> None:
+    await _book_out(desk, TUESDAY)
     await chat.start(language="en", consents=["sms"])
     asked = await chat.say(
-        "cardio on Wednesday", understood(service_text="cardio", date_phrase="Wednesday")
+        "cardio tomorrow", understood(service_text="cardio", date_phrase="tomorrow")
     )
     assert "waitlist:join" in reply_ids(asked)
-    assert utc(asked["slots"][0]["start"]) == local(TUESDAY, 9)  # nearest other date
+    assert utc(asked["slots"][0]["start"]) == local(NEXT_TUESDAY, 9)  # nearest other date
     # The quick replies follow the last text: one message leads into times and waitlist.
     (message,) = [m["text"] for m in asked["messages"]]
     assert "waitlist" in message
@@ -345,10 +351,9 @@ async def test_T_P8_06_no_availability_offers_nearest_and_waitlist(chat: Chat, d
     entries = await _rows(desk, "SELECT * FROM waitlist_entries WHERE company_id = :c")
     assert len(entries) == 1
     (entry,) = entries
-    wednesday = TUESDAY + timedelta(days=1)
     assert (entry.wanted.lower, entry.wanted.upper) == (
-        local(wednesday, 0),
-        local(wednesday + timedelta(days=1), 0),
+        local(TUESDAY, 0),
+        local(TUESDAY + timedelta(days=1), 0),
     )
     assert entry.service_id == desk.service_id
     assert joined["session"]["status"] == "closed"
@@ -357,8 +362,9 @@ async def test_T_P8_06_no_availability_offers_nearest_and_waitlist(chat: Chat, d
 
 
 async def test_T_P8_06_typed_wish_to_wait_joins_the_waitlist(chat: Chat, desk: Desk) -> None:
+    await _book_out(desk, TUESDAY)
     await chat.start(language="ro")
-    await chat.say("cardio miercuri", understood(service_text="cardio", date_phrase="miercuri"))
+    await chat.say("cardio mâine", understood(service_text="cardio", date_phrase="mâine"))
 
     joined = await chat.say("O sa astept", understood(intent="other", reply_choice="join_waitlist"))
 
@@ -369,10 +375,9 @@ async def test_T_P8_06_typed_wish_to_wait_joins_the_waitlist(chat: Chat, desk: D
 
 
 async def test_T_P8_06_typed_no_declines_the_waitlist(chat: Chat, desk: Desk) -> None:
+    await _book_out(desk, TUESDAY)
     await chat.start(language="en")
-    await chat.say(
-        "cardio on Wednesday", understood(service_text="cardio", date_phrase="Wednesday")
-    )
+    await chat.say("cardio tomorrow", understood(service_text="cardio", date_phrase="tomorrow"))
 
     declined = await chat.say("no thanks", understood(intent="other", reply_choice="decline"))
 
@@ -397,8 +402,7 @@ async def test_T_P8_06_waitlist_choice_without_a_waitlist_offer_is_not_understoo
 
 async def test_T_P8_06_nothing_free_at_all_offers_only_the_waitlist(chat: Chat, desk: Desk) -> None:
     await desk.set_service(max_horizon_days=7)
-    for minutes in range(0, 180, 30):
-        await desk.booked(local(TUESDAY, 9 + minutes // 60, minutes % 60))
+    await _book_out(desk, TUESDAY)
     await chat.start(language="en")
     asked = await chat.say("cardio", understood(service_text="cardio"))
     assert asked["slots"] == []
@@ -408,6 +412,81 @@ async def test_T_P8_06_nothing_free_at_all_offers_only_the_waitlist(chat: Chat, 
     declined = await chat.pick("waitlist:no")
     assert declined["session"]["status"] == "open"
     assert await _rows(desk, "SELECT * FROM waitlist_entries WHERE company_id = :c") == []
+
+
+async def test_T_P8_06_a_closed_day_offers_the_nearest_times_without_a_waitlist(
+    chat: Chat, desk: Desk
+) -> None:
+    await chat.start(language="en")
+    asked = await chat.say(
+        "cardio on Wednesday", understood(service_text="cardio", date_phrase="Wednesday")
+    )
+
+    assert utc(asked["slots"][0]["start"]) == local(TUESDAY, 9)
+    ids = reply_ids(asked)
+    assert "waitlist:join" not in ids
+    assert "waitlist:no" not in ids
+    assert ids[-1] == "day:2026-03-10"
+    (message,) = [m["text"] for m in asked["messages"]]
+    assert "no appointment times then" in message
+    assert "waitlist" not in message
+    assert message.endswith(":")
+
+    again = await chat.say("I'll wait", understood(intent="other", reply_choice="join_waitlist"))
+
+    assert "did not understand" in text_of(again)
+    assert await _rows(desk, "SELECT * FROM waitlist_entries WHERE company_id = :c") == []
+
+
+async def test_T_P8_06_a_closed_day_in_romanian(chat: Chat) -> None:
+    await chat.start(language="ro")
+    asked = await chat.say(
+        "cardio sâmbătă", understood(service_text="cardio", date_phrase="sâmbătă")
+    )
+    assert "Nu avem ore de programare atunci" in text_of(asked)
+    assert "așteptare" not in text_of(asked)
+
+
+async def test_T_P8_06_a_typed_time_outside_the_hours_offers_no_waitlist(
+    chat: Chat, desk: Desk
+) -> None:
+    await _book_out(desk, TUESDAY)
+    await chat.start(language="en")
+    asked = await chat.say(
+        "cardio tomorrow at 14:00",
+        understood(service_text="cardio", date_phrase="tomorrow", time="14:00"),
+    )
+
+    assert asked["slots"]
+    assert "waitlist:join" not in reply_ids(asked)
+    assert "no appointment times then" in text_of(asked)
+
+
+async def test_T_P8_06_a_typed_time_that_is_taken_offers_the_waitlist(
+    chat: Chat, desk: Desk
+) -> None:
+    await desk.booked(local(TUESDAY, 10))
+    await chat.start(language="en")
+    asked = await chat.say(
+        "cardio tomorrow at 10:00",
+        understood(service_text="cardio", date_phrase="tomorrow", time="10:00"),
+    )
+
+    assert "nothing free then" in text_of(asked)
+    assert reply_ids(asked)[-2:] == ["waitlist:join", "waitlist:no"]
+
+
+async def test_T_P8_06_no_schedule_at_all_offers_no_waitlist(chat: Chat, desk: Desk) -> None:
+    await desk.conn.execute(
+        text("DELETE FROM schedule_blocks WHERE company_id = :c"), {"c": desk.tenant.company_id}
+    )
+    await chat.start(language="en")
+    asked = await chat.say("cardio", understood(service_text="cardio"))
+
+    assert asked["slots"] == []
+    assert reply_ids(asked) == []
+    assert "no free times" in text_of(asked)
+    assert "waitlist" not in text_of(asked)
 
 
 # --- T-P8-07: A2 slot lost at commit → alternatives -----------------------------------------
@@ -586,10 +665,13 @@ async def test_T_P8_05_unknown_service_is_not_understood(chat: Chat) -> None:
     assert "did not understand" in text_of(other)
 
 
-async def test_T_P8_05_unrecognised_answer_repeats_the_pending_question(chat: Chat) -> None:
+async def test_T_P8_05_unrecognised_answer_repeats_the_pending_question(
+    chat: Chat, desk: Desk
+) -> None:
+    await _book_out(desk, TUESDAY)
     await chat.start(language="en")
     asked = await chat.say(
-        "cardio on Wednesday", understood(service_text="cardio", date_phrase="Wednesday")
+        "cardio tomorrow", understood(service_text="cardio", date_phrase="tomorrow")
     )
     assert "waitlist:join" in reply_ids(asked)
 

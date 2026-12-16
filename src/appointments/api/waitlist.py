@@ -135,8 +135,8 @@ async def join_waitlist(
     ctx: Booking,
     idempotency_key: IdempotencyKey = None,
 ) -> JSONResponse:
-    """Join (BR-16): 422 `waitlist_limit`, `missing_fields`, `client_restricted`; the
-    client is told (`waitlist_joined`)."""
+    """Join (BR-16): 422 `outside_schedule`, `missing_fields`, `client_restricted`,
+    `waitlist_limit`; the client is told (`waitlist_joined`)."""
     join = waitlist.JoinRequest(
         service_id=payload.service_id,
         resource_id=payload.resource_id,

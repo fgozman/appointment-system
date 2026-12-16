@@ -27,6 +27,7 @@ from appointments.services import booking, waitlist
 from appointments.services.availability import (
     Context,
     find_slots,
+    scheduled_slots,
     service_context,
     service_resources,
 )
@@ -317,20 +318,42 @@ async def _offer_slots(turn: Turn, ctx: Context, lost_at: datetime | None = None
     everywhere = await find_slots(turn.conn, ctx, limit=ALL_SLOTS, **query)
     target = lost_at or at or _time(turn.get("range_from")) or turn.now
     nearest = sorted(rules.nearest(everywhere.slots, target, ctx.slots_shown), key=_start)
+    waitable = lost_at is None and await _scheduled_then(turn, ctx, query, at)
     # Quick replies come after the last text, so the text that leads into the list is last.
     if lost_at is not None:
         turn.say("slot_lost" if nearest else "no_slots", **values)
     elif nearest:
-        turn.say("nearest_slots_or_waitlist", **values)
+        turn.say("nearest_slots_or_waitlist" if waitable else "nearest_slots", **values)
     else:
         turn.say("no_slots", **values)
-        turn.say("offer_waitlist")
+        if waitable:
+            turn.say("offer_waitlist")
     if nearest:
         _show(turn, ctx, nearest)
         await _offer_next_day(turn, ctx, query, nearest)
-    if lost_at is None:
+    if waitable:
         turn.offer("waitlist:join", "label_waitlist_join")
         turn.offer("waitlist:no", "label_waitlist_no")
+
+
+async def _scheduled_then(
+    turn: Turn, ctx: Context, query: dict[str, Any], at: datetime | None
+) -> bool:
+    """A waitlist is offered only for scheduled times that are taken: the typed time, else
+    the wanted range (else the booking window) must have a slot in the schedule."""
+    window_from, window_to = _time(turn.get("range_from")), _time(turn.get("range_to"))
+    if at is not None:
+        window_from, window_to = at, at + timedelta(minutes=1)
+    scheduled = await scheduled_slots(
+        turn.conn,
+        ctx,
+        resource_ids=query["resource_ids"],
+        window_from=window_from,
+        window_to=window_to,
+        party_size=query["party_size"],
+        now=turn.now,
+    )
+    return any(at is None or s.start == at for s in scheduled)
 
 
 async def _offer_next_day(

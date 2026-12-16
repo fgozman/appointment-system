@@ -223,6 +223,68 @@ async def test_T_P7_01_join_validation(api: httpx.AsyncClient, desk: Desk) -> No
     assert missing.json()["code"] == "missing_fields"
 
 
+# --- T-P8-06: a waitlist only for scheduled times ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {
+            "from": local(TUESDAY + timedelta(days=1), 0),
+            "to": local(TUESDAY + timedelta(days=2), 0),
+        },
+        {"from": local(TUESDAY, 12), "to": local(TUESDAY + timedelta(days=1), 0)},  # after hours
+        {"preferred_times": [{"start": "14:00", "end": "16:00"}]},  # never open then
+        {
+            "from": local(TUESDAY + timedelta(days=70), 9),
+            "to": local(TUESDAY + timedelta(days=71), 9),
+        },
+    ],
+    ids=["closed-day", "after-hours", "preferred-times-closed", "beyond-booking-window"],
+)
+async def test_T_P8_06_join_without_a_scheduled_time_is_outside_schedule(
+    api: httpx.AsyncClient, desk: Desk, values: dict[str, Any]
+) -> None:
+    body = {k: v.isoformat() if hasattr(v, "isoformat") else v for k, v in values.items()}
+    response = await join(api, desk, **body)
+
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "outside_schedule"
+    assert await notification_keys(desk) == []
+
+
+async def test_T_P8_06_outside_schedule_is_checked_before_missing_fields(
+    api: httpx.AsyncClient, desk: Desk
+) -> None:
+    await desk.set_service(
+        required_fields='[{"key": "reason", "label": "Reason", "type": "text", "sensitive": false}]'
+    )
+    wednesday = TUESDAY + timedelta(days=1)
+    response = await join(
+        api,
+        desk,
+        **{"from": local(wednesday, 9).isoformat(), "to": local(wednesday, 12).isoformat()},
+    )
+    assert response.json()["code"] == "outside_schedule"
+
+
+async def test_T_P8_06_a_partly_open_range_is_kept_whole(
+    api: httpx.AsyncClient, desk: Desk
+) -> None:
+    """Taken times count: a fully booked Tuesday is part of the schedule."""
+    for minutes in range(0, 180, 30):
+        await desk.booked(local(TUESDAY, 9 + minutes // 60, minutes % 60))
+    sunday = TUESDAY + timedelta(days=5)  # Wednesday to Saturday are closed
+
+    response = await join(
+        api, desk, **{"from": local(TUESDAY, 0).isoformat(), "to": local(sunday, 0).isoformat()}
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["from"] == local(TUESDAY, 0).isoformat()
+    assert response.json()["to"] == local(sunday, 0).isoformat()
+
+
 # --- T-P7-02 -------------------------------------------------------------------------------
 
 

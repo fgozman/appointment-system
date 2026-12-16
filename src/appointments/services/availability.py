@@ -31,6 +31,7 @@ from appointments.services import company_settings
 from appointments.services.schedules import range_dates
 
 ONE_DAY = timedelta(days=1)
+ALL_SLOTS = 100_000
 
 
 @dataclass(frozen=True)
@@ -232,8 +233,10 @@ async def find_slots(
     party_size: int | None = None,
     limit: int,
     now: datetime,
+    include_taken: bool = False,
 ) -> slots.SlotResult:
-    """Slots of an interval service (`ctx`), nearest first."""
+    """Slots of an interval service (`ctx`), nearest first; `include_taken`: every slot of
+    the schedule, whether or not appointments occupy it."""
     policy, service = ctx.policy, ctx.service
     request = slots.SlotRequest(
         now=now,
@@ -249,12 +252,41 @@ async def find_slots(
         limit=limit,
     )
     resources = await _resources(conn, service["id"], resource_ids)
-    schedules = await _schedules(conn, resources, request) if resources else []
+    schedules = await _schedules(conn, resources, request, include_taken) if resources else []
     return slots.find_slots(schedules, request)
 
 
+async def scheduled_slots(
+    conn: AsyncConnection,
+    ctx: Context,
+    *,
+    resource_ids: Sequence[uuid.UUID] = (),
+    window_from: datetime | None,
+    window_to: datetime | None,
+    party_size: int | None = None,
+    now: datetime,
+) -> list[slots.Slot]:
+    """Every slot the schedule has in the window and the booking window, free or taken: the
+    times a waitlist can wait for (SPEC Flow D)."""
+    result = await find_slots(
+        conn,
+        ctx,
+        resource_ids=resource_ids,
+        window_from=window_from,
+        window_to=window_to,
+        party_size=party_size,
+        limit=ALL_SLOTS,
+        now=now,
+        include_taken=True,
+    )
+    return result.slots
+
+
 async def _schedules(
-    conn: AsyncConnection, resources: list[dict[str, Any]], request: slots.SlotRequest
+    conn: AsyncConnection,
+    resources: list[dict[str, Any]],
+    request: slots.SlotRequest,
+    include_taken: bool = False,
 ) -> list[slots.ResourceSchedule]:
     earliest, latest = slots.booking_window(request)
     if request.window_from is not None:
@@ -268,7 +300,9 @@ async def _schedules(
     tz = request.time_zone
     blocks = await _blocks(conn, ids, lower.astimezone(tz).date(), upper.astimezone(tz).date())
     exceptions = await _exceptions(conn, ids, period)
-    busy = await _busy(conn, ids, period)
+    busy: dict[uuid.UUID, list[slots.Busy]] = (
+        defaultdict(list) if include_taken else await _busy(conn, ids, period)
+    )
     return [
         slots.ResourceSchedule(
             resource_id=r["id"],

@@ -31,7 +31,7 @@ from appointments.services import (
     notifications,
     webhooks,
 )
-from appointments.services.availability import Context, service_context
+from appointments.services.availability import Context, scheduled_slots, service_context
 from appointments.services.notices import Notices
 
 
@@ -64,8 +64,8 @@ async def join(
     notices: Notices,
 ) -> Entry:
     """Interval services only; the range must end in the future; checked in this order:
-    `missing_fields`, `client_restricted`, `waitlist_limit` (all 422). The entry stays
-    active until the end of its range."""
+    `outside_schedule`, `missing_fields`, `client_restricted`, `waitlist_limit` (all 422).
+    The entry stays active until the end of its range."""
     ctx = await service_context(conn, request.service_id)
     if ctx.service["slot_type"] != "interval":
         raise AppError(422, "invalid_request", "only interval services have a waitlist")
@@ -73,6 +73,7 @@ async def join(
         raise AppError(422, "invalid_request", "the range must end in the future")
     if request.resource_id is not None:
         await _check_delivers(conn, request.service_id, request.resource_id)
+    await _check_scheduled(conn, ctx, request, now)
     missing = booking_rules.missing_fields(ctx.service["required_fields"], request.booking_data)
     if missing:
         raise AppError(
@@ -128,6 +129,25 @@ async def _check_delivers(
     )
     if found is None:
         raise AppError(422, "invalid_request", "the resource does not deliver this service")
+
+
+async def _check_scheduled(
+    conn: AsyncConnection, ctx: Context, request: JoinRequest, now: datetime
+) -> None:
+    """Only a scheduled time (free or taken, in the booking window, at a preferred time) can
+    ever be offered, so a range without one is refused."""
+    scheduled = await scheduled_slots(
+        conn,
+        ctx,
+        resource_ids=[request.resource_id] if request.resource_id else [],
+        window_from=request.wanted_from,
+        window_to=request.wanted_to,
+        party_size=request.party_size,
+        now=now,
+    )
+    preferred = [rules.PreferredTime.from_json(p) for p in request.preferred_times]
+    if not any(rules.matches_preferred_times(s.start, ctx.time_zone, preferred) for s in scheduled):
+        raise AppError(422, "outside_schedule", "no scheduled time in the wanted range")
 
 
 async def _locked_client(conn: AsyncConnection, client_id: uuid.UUID) -> dict[str, Any]:

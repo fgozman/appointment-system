@@ -6,6 +6,7 @@ Credentials come from each provider's standard environment variables (`ANTHROPIC
 Building a model never calls the network.
 """
 
+import functools
 import logging
 import os
 import uuid
@@ -52,12 +53,23 @@ def _build(spec: ModelSpec, name: str, timeout: float | None, common: dict[str, 
             from langchain_ollama import ChatOllama
 
             tokens = common.pop("max_tokens", None)
-            return ChatOllama(model=name, base_url=spec.base_url, num_predict=tokens, **common)
+            return ChatOllama(
+                model=name,
+                base_url=spec.base_url,
+                num_predict=tokens,
+                client_kwargs={} if timeout is None else {"timeout": timeout},
+                **common,
+            )
         case "bedrock":
+            from botocore.config import Config
             from langchain_aws import ChatBedrockConverse
 
+            timeouts = (
+                {} if timeout is None else {"connect_timeout": timeout, "read_timeout": timeout}
+            )
+            config = Config(retries={"total_max_attempts": 2, "mode": "standard"}, **timeouts)
             return ChatBedrockConverse(
-                model_id=name, region_name=os.environ.get("AWS_REGION"), **common
+                model_id=name, region_name=os.environ.get("AWS_REGION"), config=config, **common
             )
         case "vertex":
             from langchain_google_vertexai import ChatVertexAI
@@ -70,6 +82,31 @@ def _build(spec: ModelSpec, name: str, timeout: float | None, common: dict[str, 
                 **common,
             )
     raise ValueError(f"unknown provider {spec.provider}")
+
+
+@functools.cache
+def provider_errors() -> tuple[type[BaseException], ...]:
+    """What a provider or its transport raises when it cannot answer (the fallback's cue);
+    anything else (a bug, a model without structured output) propagates."""
+    import anthropic
+    import botocore.exceptions
+    import httpx
+    import ollama
+    import openai
+    from google.api_core import exceptions as google
+
+    return (
+        anthropic.APIError,
+        openai.APIError,
+        botocore.exceptions.BotoCoreError,
+        botocore.exceptions.ClientError,
+        google.GoogleAPICallError,
+        google.RetryError,
+        ollama.ResponseError,
+        httpx.HTTPError,
+        TimeoutError,
+        ConnectionError,
+    )
 
 
 @dataclass
@@ -105,12 +142,14 @@ class LangChainChatModel:
     async def structured[T: BaseModel](self, schema: type[T], system: str, user: str) -> T:
         messages = [SystemMessage(system), HumanMessage(user)]
         for model, (provider, name) in zip(self.models, self.labels, strict=True):
+            runnable = model.with_structured_output(schema, include_raw=True)
             try:
-                result = await model.with_structured_output(schema, include_raw=True).ainvoke(
-                    messages
+                result = await runnable.ainvoke(messages)
+            except provider_errors() as error:  # the provider cannot answer: try the fallback
+                log.warning(
+                    "model call failed",
+                    extra={"provider": provider, "model": name, "error_type": type(error).__name__},
                 )
-            except Exception:  # provider error: try the fallback
-                log.warning("model call failed", extra={"model": getattr(model, "model", "")})
                 continue
             answer = cast(dict[str, Any], result)
             record_model_call(provider, name, *self.usage.add(answer.get("raw")))

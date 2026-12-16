@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import pytest
 import respx
 from langchain_anthropic import ChatAnthropic
@@ -147,6 +148,23 @@ def test_T_P8_01_builds_bedrock_and_vertex_in_their_eu_regions(
     assert (vertex.model_name, vertex.location) == ("gemini-2.5-flash", "europe-west4")
 
 
+def test_T_P8_01_bedrock_and_ollama_get_the_registry_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setenv("AWS_REGION", "eu-central-1")
+    bedrock = build_chat_model(ModelSpec(provider="bedrock", model="eu.m", timeout_ms=4500))
+    config = bedrock.config  # type: ignore[attr-defined]
+    assert (config.connect_timeout, config.read_timeout) == (4.5, 4.5)
+    assert config.retries == {"total_max_attempts": 2, "mode": "standard"}
+    ollama = build_chat_model(
+        ModelSpec(provider="ollama", model="llama3.1", base_url="http://o:11434", timeout_ms=4500)
+    )
+    assert isinstance(ollama, ChatOllama)
+    assert ollama.client_kwargs == {"timeout": 4.5}
+
+
 def test_T_P8_01_a_named_model_replaces_the_registry_model() -> None:
     spec = ModelSpec(provider="anthropic", model="claude-haiku-5-5")
     model = build_chat_model(spec, "claude-sonnet-5-5")
@@ -229,11 +247,31 @@ class _ScriptedLangChain:
 
 
 async def test_T_P8_01_structured_output_validated_with_fallback_on_provider_error() -> None:
-    primary = _ScriptedLangChain(RuntimeError("overloaded"))
+    primary = _ScriptedLangChain(httpx.ConnectError("overloaded"))
     fallback = _ScriptedLangChain({"parsed": _Answer(value=3), "parsing_error": None})
     model = LangChainChatModel([primary, fallback])  # type: ignore[list-item]
     assert await model.structured(_Answer, "system", "user") == _Answer(value=3)
     assert len(fallback.prompts) == 1
+
+
+async def test_T_P8_01_fallback_is_logged_with_the_error_type(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    primary = _ScriptedLangChain(httpx.ReadTimeout("slow"))
+    fallback = _ScriptedLangChain({"parsed": _Answer(value=3), "parsing_error": None})
+    model = LangChainChatModel([primary, fallback])  # type: ignore[list-item]
+    await model.structured(_Answer, "system", "user")
+    (record,) = [r for r in caplog.records if r.message == "model call failed"]
+    assert record.error_type == "ReadTimeout"  # type: ignore[attr-defined]
+
+
+async def test_T_P8_01_a_programming_error_is_not_a_provider_outage() -> None:
+    broken = _ScriptedLangChain(NotImplementedError("no structured output"))
+    fallback = _ScriptedLangChain({"parsed": _Answer(value=3), "parsing_error": None})
+    model = LangChainChatModel([broken, fallback])  # type: ignore[list-item]
+    with pytest.raises(NotImplementedError):
+        await model.structured(_Answer, "s", "u")
+    assert fallback.prompts == []
 
 
 async def test_T_P8_01_invalid_structured_output_raises_invalid_output() -> None:
@@ -245,7 +283,7 @@ async def test_T_P8_01_invalid_structured_output_raises_invalid_output() -> None
 
 
 async def test_T_P8_01_every_model_failing_is_unavailable() -> None:
-    down = _ScriptedLangChain(RuntimeError("down"))
+    down = _ScriptedLangChain(TimeoutError("down"))
     with pytest.raises(ModelUnavailableError):
         await LangChainChatModel([down]).structured(_Answer, "s", "u")  # type: ignore[list-item]
 

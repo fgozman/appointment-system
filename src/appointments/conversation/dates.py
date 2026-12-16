@@ -9,6 +9,7 @@ rewritten first.
 
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -137,10 +138,13 @@ def resolve_wanted(
     now: datetime,
     tz: ZoneInfo,
     day: date | None = None,
+    listed: Sequence[datetime] = (),
 ) -> Wanted | None:
     """The wanted range and start. `clock` is the model's `HH:MM` (else the time in the
-    phrase). A time without a day falls on `day` (the day already being discussed), else
-    today. None when there is no day and no time, or the day cannot be read."""
+    phrase). A time without a day falls on the day of the `listed` slot starts (the first
+    listed day with a slot at that time, else the first listed day), else on `day` (the day
+    already being discussed), else today. None when there is no day and no time, or the
+    day cannot be read."""
     without_part, said_part = split_part_of_day(phrase or "")
     rest, said_time = split_time(without_part)
     part = part_of_day or said_part
@@ -149,6 +153,8 @@ def resolve_wanted(
         found_day = parse_day(rest, now, tz)
         if found_day is None:
             return None
+    elif at is not None and listed:
+        found_day = _listed_day(listed, at, tz)
     elif part is not None or at is not None:
         found_day = day if at is not None and day is not None else now.astimezone(tz).date()
     else:
@@ -161,6 +167,12 @@ def resolve_wanted(
         )
     start_hour, end_hour = BOUNDS[part] if part else (0, 24)
     return Wanted(_at(found_day, start_hour, tz), _at(found_day, end_hour, tz))
+
+
+def _listed_day(listed: Sequence[datetime], at: time, tz: ZoneInfo) -> date:
+    starts = sorted(s.astimezone(tz) for s in listed)
+    same = next((s for s in starts if s.time() == at), starts[0])
+    return same.date()
 
 
 def _at(day: date, hour: int, tz: ZoneInfo) -> datetime:

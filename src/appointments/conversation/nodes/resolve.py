@@ -51,6 +51,7 @@ async def resolve_and_match(state: State, deps: Deps) -> dict[str, Any]:
             deps.clock.now(),
             tz,
             day=datetime.fromisoformat(current).astimezone(tz).date() if current else None,
+            listed=_listed(state),
         )
         if wanted is not None:
             update["range_from"] = wanted.start.isoformat()
@@ -63,6 +64,14 @@ async def resolve_and_match(state: State, deps: Deps) -> dict[str, Any]:
             if understanding.get("resource_text"):
                 update |= await _resource(conn, uuid.UUID(service_id), understanding)
     return update
+
+
+def _listed(state: State) -> list[datetime]:
+    """The starts of the slots the pending question lists (none unless it lists slots)."""
+    if state.get("step") != "choose_slot":
+        return []
+    options = state.get("slot_options") or {}
+    return [datetime.fromisoformat(o["start"]) for o in options.values()]
 
 
 def _fields(

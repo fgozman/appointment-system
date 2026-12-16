@@ -846,6 +846,37 @@ async def test_T_P8_05_typed_time_alone_while_times_are_offered_is_understood(
     assert {local(TUESDAY, 10), local(TUESDAY, 11)} <= set(starts)
 
 
+async def test_T_P8_05_typed_time_alone_is_on_the_day_of_the_listed_times(
+    chat: Chat, desk: Desk
+) -> None:
+    await chat.start(language="en")
+    asked = await chat.say(
+        "cardio on Wednesday", understood(service_text="cardio", date_phrase="Wednesday")
+    )
+    assert {utc(s["start"]) for s in asked["slots"]} >= {local(TUESDAY, 10, 30)}
+
+    summary = await chat.say("la ora 10:30", understood(intent="other", time="10:30"))
+
+    assert summary["summary"] is not None, text_of(summary)
+    assert utc(summary["summary"]["start"]) == local(TUESDAY, 10, 30)
+
+
+async def test_T_P8_05_typed_time_alone_is_on_the_first_listed_day_that_has_it(
+    chat: Chat, desk: Desk
+) -> None:
+    await desk.booked(local(TUESDAY, 9))
+    await desk.booked(local(TUESDAY, 10, 30))
+    await chat.start(language="en")
+    await chat.say("cardio", understood(service_text="cardio"))
+    asked = await chat.say("tuesday 10:30", understood(date_phrase="tuesday 10:30"))
+    assert local(NEXT_TUESDAY, 9) in {utc(s["start"]) for s in asked["slots"]}
+
+    summary = await chat.say("9:00", understood(intent="other", time="09:00"))
+
+    assert summary["summary"] is not None, text_of(summary)
+    assert utc(summary["summary"]["start"]) == local(NEXT_TUESDAY, 9)
+
+
 async def test_T_P8_05_change_after_a_typed_time_lists_the_slots_again(
     chat: Chat, desk: Desk
 ) -> None:

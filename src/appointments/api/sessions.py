@@ -77,6 +77,7 @@ class TurnMessage(BaseModel):
 class QuickReply(BaseModel):
     id: str
     label: str
+    group: str | None = None  # slots: the resource, so its name is shown once over its times
 
 
 class SlotOption(Slot):

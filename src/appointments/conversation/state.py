@@ -5,7 +5,7 @@
 session language. Fields under "this turn" are reset by every turn's input.
 """
 
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 
 class Reply(TypedDict):
@@ -17,6 +17,7 @@ class QuickReply(TypedDict):
     id: str
     key: str
     values: dict[str, str]
+    group: NotRequired[str]  # shown once above its run of quick replies (a slot's resource)
 
 
 class Prompt(TypedDict, total=False):

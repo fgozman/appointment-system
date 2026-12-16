@@ -25,13 +25,15 @@ show() { # prints a SessionTurn; sets SESSION_STATUS and REPLY_IDS
     SESSION_STATUS=error; REPLY_IDS=(); return
   fi
   jq -r '.messages[] | "assistant: \(.text)"' <<<"$turn"
-  local i=1 label
+  local i=1 label group shown=
   REPLY_IDS=()
-  while IFS=$'\t' read -r id label; do
+  while IFS=$'\t' read -r id label group; do
     [[ -z $id ]] && continue
+    # Slots carry their resource as `group`: named once above its times.
+    [[ $group != "$shown" ]] && { [[ -n $group ]] && printf '  %s\n' "$group"; shown=$group; }
     printf '  [%d] %s\n' "$i" "$label"
     REPLY_IDS+=("$id"); i=$((i + 1))
-  done < <(jq -r '.quick_replies[] | "\(.id)\t\(.label)"' <<<"$turn")
+  done < <(jq -r '.quick_replies[] | "\(.id)\t\(.label)\t\(.group // "")"' <<<"$turn")
   jq -r 'select(.appointment) | .appointment | "  appointment \(.reference_code): \(.status) \(.start)"' <<<"$turn"
   SESSION_STATUS=$(jq -r .session.status <<<"$turn")
 }

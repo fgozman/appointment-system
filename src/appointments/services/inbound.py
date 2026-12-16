@@ -212,12 +212,17 @@ async def _start_session(
 
 
 def turn_text(turn: TurnResult) -> str:
-    """The turn's messages, then its quick replies numbered (answered with the number)."""
+    """The turn's messages, then its quick replies numbered (answered with the number);
+    grouped ones (slots) under their group's name, given once."""
     body = "\n\n".join(turn.texts)
-    labels = turn.state.get("labels", [])
-    if labels:
-        body += "\n\n" + "\n".join(f"{n}. {q['label']}" for n, q in enumerate(labels, 1))
-    return body
+    lines: list[str] = []
+    group: str | None = None
+    for n, q in enumerate(turn.state.get("labels", []), 1):
+        if n == 1 or q.get("group") != group:
+            group = q.get("group")
+            lines += [""] + ([group] if group else [])
+        lines.append(f"{n}. {q['label']}")
+    return body + "\n" + "\n".join(lines) if lines else body
 
 
 async def _send_turn(message: InboundMessage, turn: TurnResult, deps: RouteDeps) -> None:

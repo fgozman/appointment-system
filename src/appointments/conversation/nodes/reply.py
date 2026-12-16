@@ -15,6 +15,7 @@ async def write_reply(state: State, deps: Deps) -> dict[str, Any]:
     rendered = [texts.render(r["key"], r["values"], language) for r in state.get("replies", [])]
     labels = [
         {"id": q["id"], "label": texts.render(q["key"], q["values"], language)}
+        | ({"group": q["group"]} if "group" in q else {})
         for q in state.get("quick_replies", [])
     ]
     rendered, labels = await localise(state, deps, rendered, labels)

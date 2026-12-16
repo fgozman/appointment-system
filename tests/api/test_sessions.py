@@ -111,6 +111,25 @@ async def test_T_P8_05_several_resources_offer_a_choice(chat: Chat, desk: Desk) 
     assert {s["resource_id"] for s in one["slots"]} == {str(other)}
 
 
+async def test_T_P8_05_slots_are_grouped_by_resource(chat: Chat, desk: Desk) -> None:
+    await desk.resource("Dr. Ionescu")
+    await chat.start(language="en")
+    await chat.say("cardiologie", understood(service_text="cardiologie"))
+    found = await chat.pick("resource:any")
+    names = [s["resource_name"] for s in found["slots"]]
+    groups = list(dict.fromkeys(names))
+    assert sorted(groups) == ["Dr. Ionescu", "Dr. Popescu"]
+    assert names == sorted(names, key=groups.index)  # each resource's times together
+    for name in groups:
+        starts = [utc(s["start"]) for s in found["slots"] if s["resource_name"] == name]
+        assert starts == sorted(starts)
+    slot_replies = found["quick_replies"][: len(names)]
+    assert [q["id"] for q in slot_replies] == [s["quick_reply_id"] for s in found["slots"]]
+    assert [q["group"] for q in slot_replies] == names
+    assert slot_replies[0]["label"] == "2026-03-03 09:00"  # the name is not repeated
+    assert all(q["group"] is None for q in found["quick_replies"][len(names) :])
+
+
 async def test_T_P8_05_named_resource_is_matched(chat: Chat, desk: Desk) -> None:
     await desk.resource("Dr. Ionescu")
     await chat.start(language="en")

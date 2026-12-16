@@ -14,7 +14,9 @@ import httpx
 import pytest
 from sqlalchemy import text
 
+from appointments.services.inbound import turn_text
 from appointments.services.notices import Notices
+from appointments.services.sessions import TurnResult
 from appointments.services.waitlist import Waitlist
 from appointments.worker.runner import Worker
 from tests.api.booking import PHONE, TUESDAY, Desk, desk, local
@@ -53,6 +55,23 @@ async def _sessions(desk: Desk) -> list[Any]:
     return list(rows)
 
 
+def test_T_P8_12_numbered_slots_name_each_resource_once() -> None:
+    labels = [
+        {"id": "slot:0", "label": "2026-03-03 09:00", "group": "Dr. Ionescu"},
+        {"id": "slot:1", "label": "2026-03-03 09:30", "group": "Dr. Ionescu"},
+        {"id": "slot:2", "label": "2026-03-03 09:00", "group": "Dr. Popescu"},
+        {"id": "waitlist:join", "label": "Join the waitlist"},
+    ]
+    state: Any = {"labels": labels}
+    turn = TurnResult({}, state, ["Free times:"], "Europe/Bucharest")
+    assert turn_text(turn) == (
+        "Free times:\n\n"
+        "Dr. Ionescu\n1. 2026-03-03 09:00\n2. 2026-03-03 09:30\n\n"
+        "Dr. Popescu\n3. 2026-03-03 09:00\n\n"
+        "4. Join the waitlist"
+    )
+
+
 @pytest.fixture
 async def known(desk: Desk) -> uuid.UUID:
     """The phone is a client of the company (no reminder, no session)."""
@@ -78,7 +97,7 @@ async def test_T_P8_12_whatsapp_message_starts_a_session_and_books(
     reply = messaging.sent[-1]
     assert (reply.channel, reply.to, reply.template) == ("whatsapp", PHONE, None)
     assert "Free times for" in reply.text
-    assert "\n1. 2026-03-03 09:00 Dr. Popescu" in reply.text
+    assert "\nDr. Popescu\n1. 2026-03-03 09:00\n" in reply.text
 
     await inbound(api, "1")  # the first slot
     assert "Please confirm" in messaging.sent[-1].text

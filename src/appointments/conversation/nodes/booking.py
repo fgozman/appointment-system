@@ -62,8 +62,11 @@ class Turn:
     def say(self, key: str, **values: str) -> None:
         self.replies.append({"key": key, "values": values})
 
-    def offer(self, quick_id: str, key: str, **values: str) -> None:
-        self.quick_replies.append({"id": quick_id, "key": key, "values": values})
+    def offer(self, quick_id: str, key: str, group: str | None = None, **values: str) -> None:
+        quick: QuickReply = {"id": quick_id, "key": key, "values": values}
+        if group is not None:
+            quick["group"] = group
+        self.quick_replies.append(quick)
 
     @property
     def now(self) -> datetime:
@@ -333,13 +336,15 @@ def _slot_values(ctx: Context) -> dict[str, str]:
 
 
 def _show(turn: Turn, ctx: Context, slots: Sequence[Slot]) -> None:
+    """The slots grouped by resource (in order of each one's first slot), in time order."""
     tz = ctx.time_zone
+    resources = list(dict.fromkeys(s.resource_id for s in slots))
     options: dict[str, dict[str, Any]] = {}
-    for n, slot in enumerate(slots):
+    for n, slot in enumerate(sorted(slots, key=lambda s: resources.index(s.resource_id))):
         quick_id = f"slot:{n}"
         options[quick_id] = _option(quick_id, slot, ctx)
         start_local = local_time(slot.start, tz)
-        turn.offer(quick_id, "label_slot", start_local=start_local, resource=slot.resource_name)
+        turn.offer(quick_id, "label_slot", group=slot.resource_name, start_local=start_local)
     turn.slots = list(options.values())
     turn.fee = _fee(ctx)
     turn.set(step="choose_slot", slot_options=options)

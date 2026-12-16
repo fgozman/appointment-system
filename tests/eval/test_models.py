@@ -33,7 +33,7 @@ def _price(name: str) -> Price | None:
 @pytest.mark.parametrize("node", NODES)
 @pytest.mark.parametrize(("provider", "model", "base_url"), MODELS)
 async def test_T_P8_17_evaluate(node: str, provider: str, model: str, base_url: str | None) -> None:
-    chat = LangChainChatModel([build_chat_model(ModelSpec(provider, model, base_url, 0.0))])
+    chat = LangChainChatModel([build_chat_model(ModelSpec(provider, model, base_url))])
     name = f"{provider}:{model}"
     report = await evaluate(node, load_cases(node), chat, name, _price(name))
     out = HERE / "reports" / f"{node}--{provider}-{model.replace('/', '_')}.json"

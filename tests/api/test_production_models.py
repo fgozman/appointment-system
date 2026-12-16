@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from appointments.config import Settings
 from appointments.container import AppOverrides
@@ -63,3 +64,48 @@ async def test_T_D_19_registry_allows_anthropic_outside_production(
         PATH, headers=tenant_a.headers(), json={"provider": "anthropic", "model": "claude-x"}
     )
     assert response.status_code == 200, response.text
+
+
+# A developer's or a deployment's real provider credentials (values are fakes): the EU routes
+# may be configured in production; the direct Anthropic API never.
+EU_ROUTE_CREDENTIALS = {
+    "openai_compatible": {"OPENAI_API_KEY": "sk-openai-real-looking"},
+    "bedrock": {
+        "AWS_ACCESS_KEY_ID": "AKIAREALLOOKING",
+        "AWS_SECRET_ACCESS_KEY": "aws-secret-real-looking",
+        "AWS_REGION": "eu-central-1",
+    },
+    "vertex": {"GOOGLE_CLOUD_PROJECT": "real-project", "GOOGLE_CLOUD_LOCATION": "europe-west4"},
+}
+
+
+@pytest.mark.parametrize("route", sorted(EU_ROUTE_CREDENTIALS))
+async def test_T_D_19_production_with_eu_route_credentials_still_refuses_anthropic(
+    monkeypatch: pytest.MonkeyPatch,
+    production_settings: Settings,
+    app_overrides: AppOverrides,
+    jwks: JwksServer,
+    tenant_a: ApiTenant,
+    route: str,
+) -> None:
+    for name, value in EU_ROUTE_CREDENTIALS[route].items():
+        monkeypatch.setenv(name, value)
+    async with _api(production_settings, app_overrides) as api:
+        refused = await api.put(
+            PATH, headers=tenant_a.headers(), json={"provider": "anthropic", "model": "claude-x"}
+        )
+        accepted = await api.put(
+            PATH, headers=tenant_a.headers(), json={"provider": "bedrock", "model": "eu.claude-x"}
+        )
+    assert refused.status_code == 422
+    assert accepted.status_code == 200, accepted.text
+
+
+def test_T_D_19_production_api_with_an_anthropic_key_refuses_to_start(
+    monkeypatch: pytest.MonkeyPatch, auth_settings: Settings
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-real-looking")
+    given = auth_settings.model_dump(include=set(auth_settings.model_fields_set))
+    with pytest.raises(ValidationError, match="ANTHROPIC_API_KEY") as error:
+        Settings(**given | {"app_env": "production", "keycloak_admin_client_secret": "s"})
+    assert "sk-ant-real-looking" not in str(error.value)

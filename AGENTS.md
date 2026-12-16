@@ -80,6 +80,7 @@ When you add a command or an environment variable, add it here and to `README.md
   - Messaging, email and the chat model each have a fake.
   - HTTP adapters are tested with `respx`.
 - **No real language models** except in `-m eval`. Use `FakeChatModel` with scripted structured outputs.
+- **No ambient provider credentials:** an autouse fixture (`tests/conftest.py`) removes `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, AWS and Google credentials from every test except `-m eval`; a test that needs one sets it with `monkeypatch`.
 - **Database tests:**
   - Each test runs in a transaction that is rolled back.
   - The schema comes from Alembic migrations, never `create_all`.

@@ -10,7 +10,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 
 from appointments.conversation.deps import Deps
-from appointments.conversation.state import Reply, State
+from appointments.conversation.state import Reply, State, repeat_prompt
 from appointments.db.models import FaqEntry
 from appointments.ports.chat_model import InvalidModelOutputError, ModelUnavailableError
 
@@ -35,13 +35,7 @@ async def answer_question(state: State, deps: Deps) -> dict[str, Any]:
         if answer
         else {"key": "faq_unknown", "values": {}}
     )
-    prompt = state.get("prompt") or {}
-    return {
-        "replies": [reply, *prompt.get("replies", [])],
-        "quick_replies": prompt.get("quick_replies", []),
-        "slots": prompt.get("slots", []),
-        "summary": prompt.get("summary"),
-    }
+    return repeat_prompt(state, reply)
 
 
 async def _entries(state: State, deps: Deps) -> list[dict[str, Any]]:

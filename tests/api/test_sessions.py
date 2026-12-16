@@ -427,6 +427,29 @@ async def test_T_P8_05_unknown_service_is_not_understood(chat: Chat) -> None:
     assert "did not understand" in text_of(other)
 
 
+async def test_T_P8_05_unrecognised_answer_repeats_the_pending_question(chat: Chat) -> None:
+    await chat.start(language="en")
+    asked = await chat.say(
+        "cardio on Wednesday", understood(service_text="cardio", date_phrase="Wednesday")
+    )
+    assert "waitlist:join" in reply_ids(asked)
+
+    again = await chat.say("O sa astept", understood(intent="other"))
+
+    texts = [m["text"] for m in again["messages"]]
+    assert "did not understand" in texts[0]
+    assert "Which service" not in text_of(again)
+    assert texts[1:] == [m["text"] for m in asked["messages"]]
+    assert again["quick_replies"] == asked["quick_replies"]
+    assert again["slots"] == asked["slots"]
+    picked = await chat.pick(again["slots"][0]["quick_reply_id"])  # the options still work
+    assert picked["summary"] is not None
+    # Asked a second time, the apology is not repeated twice.
+    third = await chat.say("hmm", understood(intent="other"))
+    assert sum("did not understand" in m["text"] for m in third["messages"]) == 1
+    assert third["summary"] == picked["summary"]
+
+
 async def test_T_P8_05_refused_commit_is_explained(chat: Chat, desk: Desk) -> None:
     await desk.set_service(max_active_per_client_service=1)
     client_id = await factories.create_client(desk.conn, desk.tenant.company_id, phone_e164=PHONE)

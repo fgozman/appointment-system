@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from appointments.conversation.deps import Deps
-from appointments.conversation.state import Prompt, QuickReply, Reply, State
+from appointments.conversation.state import Prompt, QuickReply, Reply, State, repeat_prompt
 from appointments.db.models import Appointment, Client, Company, Location, Service
 from appointments.domain import booking as rules
 from appointments.domain.clients import ClientContact
@@ -34,6 +34,8 @@ ALL_SLOTS = 100_000
 COMMON_SERVICES = 5
 LOST = ("slot_taken", "hold_expired", "booking_window")
 UNRECOGNISED_LIMIT = 3
+# Steps whose pending question is open-ended: an unrecognised answer lists the services.
+OPEN_STEPS = (None, "intent", "choose_service")
 
 
 @dataclass
@@ -49,6 +51,7 @@ class Turn:
     slots: list[dict[str, Any]] = field(default_factory=list)
     fee: dict[str, str] | None = None
     summary: dict[str, Any] | None = None
+    repeated: dict[str, Any] | None = None  # this turn repeats the pending prompt
 
     def get(self, key: str, default: Any = None) -> Any:
         return self.changes.get(key, self.state.get(key, default))
@@ -71,10 +74,13 @@ class Turn:
         return uuid.UUID(self.state["company_id"])
 
     def update(self) -> dict[str, Any]:
+        if self.repeated is not None:
+            return self.changes | self.repeated
         prompt: Prompt = {
             "replies": self.replies,
             "quick_replies": self.quick_replies,
             "slots": self.slots,
+            "fee": self.fee,
             "summary": self.summary,
         }
         return self.changes | {
@@ -128,7 +134,7 @@ async def _common_services(conn: AsyncConnection) -> list[dict[str, Any]]:
     return [dict(r) for r in (await conn.execute(query)).mappings()]
 
 
-def _offer_services(turn: Turn, key: str) -> None:
+def _offer_services(turn: Turn, key: str = "choose_service") -> None:
     services = turn.state.get("services", [])
     candidates = set(turn.get("service_candidates") or [])
     listed = [s for s in services if not candidates or s["id"] in candidates]
@@ -187,13 +193,24 @@ async def _on_understanding(turn: Turn) -> None:
         if count >= UNRECOGNISED_LIMIT:
             turn.set(handoff_reason="not_understood")  # A5
             return
-        _offer_services(turn, "not_understood")
+        _not_understood(turn)
         return
     if turn.state.get("step") == "confirm" and understanding.get("reply_choice") == "confirm":
         await _commit(turn)
         return
     await _release(turn)
     await _advance(turn)
+
+
+def _not_understood(turn: Turn) -> None:
+    """An apology, then the pending question again with its options; with nothing specific
+    pending (or a service still to pick), the services."""
+    apology: Reply = {"key": "not_understood", "values": {}}
+    if turn.state.get("step") in OPEN_STEPS or not turn.state.get("prompt"):
+        turn.replies.append(apology)
+        _offer_services(turn)
+        return
+    turn.repeated = repeat_prompt(turn.state, apology)
 
 
 FACTS = ("service_text", "resource_text", "date_phrase", "part_of_day", "party_size")

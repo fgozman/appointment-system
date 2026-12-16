@@ -20,11 +20,13 @@ class QuickReply(TypedDict):
 
 
 class Prompt(TypedDict, total=False):
-    """What the client is being asked: repeated after an FAQ answer (Flow A4)."""
+    """What the client is being asked: repeated after an FAQ answer (Flow A4) and after an
+    unrecognised answer."""
 
     replies: list[Reply]
     quick_replies: list[QuickReply]
     slots: list[dict[str, Any]]
+    fee: dict[str, str] | None
     summary: dict[str, Any] | None
 
 
@@ -79,6 +81,18 @@ class State(TypedDict, total=False):
     appointment: dict[str, Any] | None
     texts: list[str]
     labels: list[dict[str, str]]
+
+
+def repeat_prompt(state: State, lead: Reply) -> dict[str, Any]:
+    """The turn's output: `lead`, then the pending prompt again (which stays pending)."""
+    prompt = state.get("prompt") or {}
+    return {
+        "replies": [lead, *prompt.get("replies", [])],
+        "quick_replies": prompt.get("quick_replies", []),
+        "slots": prompt.get("slots", []),
+        "fee": prompt.get("fee"),
+        "summary": prompt.get("summary"),
+    }
 
 
 def turn_input(**values: Any) -> dict[str, Any]:

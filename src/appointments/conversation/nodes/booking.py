@@ -275,13 +275,17 @@ async def _offer_slots(turn: Turn, ctx: Context, lost_at: datetime | None = None
     everywhere = await find_slots(turn.conn, ctx, limit=ALL_SLOTS, **query)
     target = lost_at or at or _time(turn.get("range_from")) or turn.now
     nearest = sorted(rules.nearest(everywhere.slots, target, ctx.slots_shown), key=_start)
-    if nearest:
-        turn.say("slot_lost" if lost_at else "nearest_slots", **values)
-        _show(turn, ctx, nearest)
+    # Quick replies come after the last text, so the text that leads into the list is last.
+    if lost_at is not None:
+        turn.say("slot_lost" if nearest else "no_slots", **values)
+    elif nearest:
+        turn.say("nearest_slots_or_waitlist", **values)
     else:
         turn.say("no_slots", **values)
-    if lost_at is None:
         turn.say("offer_waitlist")
+    if nearest:
+        _show(turn, ctx, nearest)
+    if lost_at is None:
         turn.offer("waitlist:join", "label_waitlist_join")
         turn.offer("waitlist:no", "label_waitlist_no")
 

@@ -15,8 +15,9 @@ EN: dict[str, str] = {
     "ask_field": "Please tell me: {label}.",
     "choose_resource": "Who would you like? You can also pick anyone.",
     "slots": "Free times for {service} ({time_zone}){fee}:",
-    "nearest_slots": "There is nothing free then. The nearest free times for {service} "
-    "({time_zone}){fee}:",
+    "nearest_slots_or_waitlist": "There is nothing free then. Pick one of the nearest free "
+    "times for {service} ({time_zone}){fee}, or join the waitlist and we will message you "
+    "when a time frees up:",
     "no_slots": "There are no free times for {service} at the moment.",
     "offer_waitlist": "Would you like to join the waitlist? We will message you when a "
     "time frees up.",
@@ -70,8 +71,9 @@ RO: dict[str, str] = {
     "ask_field": "Vă rugăm să ne spuneți: {label}.",
     "choose_resource": "Pe cine preferați? Puteți alege și pe oricine.",
     "slots": "Ore libere pentru {service} ({time_zone}){fee}:",
-    "nearest_slots": "Nu este nimic liber atunci. Cele mai apropiate ore libere pentru "
-    "{service} ({time_zone}){fee}:",
+    "nearest_slots_or_waitlist": "Nu este nimic liber atunci. Alegeți una dintre cele mai "
+    "apropiate ore libere pentru {service} ({time_zone}){fee} sau intrați pe lista de "
+    "așteptare și vă scriem când se eliberează o oră:",
     "no_slots": "Momentan nu sunt ore libere pentru {service}.",
     "offer_waitlist": "Doriți să intrați pe lista de așteptare? Vă scriem când se "
     "eliberează o oră.",

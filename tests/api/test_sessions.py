@@ -217,6 +217,10 @@ async def test_T_P8_06_no_availability_offers_nearest_and_waitlist(chat: Chat, d
     )
     assert "waitlist:join" in reply_ids(asked)
     assert utc(asked["slots"][0]["start"]) == local(TUESDAY, 9)  # nearest other date
+    # The quick replies follow the last text: one message leads into times and waitlist.
+    (message,) = [m["text"] for m in asked["messages"]]
+    assert "waitlist" in message
+    assert message.endswith(":")
 
     joined = await chat.pick("waitlist:join")
     entries = await _rows(desk, "SELECT * FROM waitlist_entries WHERE company_id = :c")
@@ -241,6 +245,8 @@ async def test_T_P8_06_nothing_free_at_all_offers_only_the_waitlist(chat: Chat, 
     asked = await chat.say("cardio", understood(service_text="cardio"))
     assert asked["slots"] == []
     assert reply_ids(asked) == ["waitlist:join", "waitlist:no"]
+    assert [m["text"][-1] for m in asked["messages"]] == [".", "."]  # no dangling list
+    assert "waitlist?" in text_of(asked)
     declined = await chat.pick("waitlist:no")
     assert declined["session"]["status"] == "open"
     assert await _rows(desk, "SELECT * FROM waitlist_entries WHERE company_id = :c") == []

@@ -115,3 +115,27 @@ def test_T_P8_17_blank_credential_counts_as_missing(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("OPENAI_API_KEY", " ")
     with pytest.raises(pytest.skip.Exception):
         skip_unless_credentials("openai_compatible")
+
+
+def test_T_P8_17_skip_recommends_anthropic_openai_google_or_local() -> None:
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        skip_unless_credentials("anthropic")
+    message = str(skipped.value)
+    for example in (
+        "anthropic:claude-haiku-5-5",
+        "openai_compatible:<model>",
+        "vertex:<model>",
+        "ollama:llama3.1@http://localhost:11434",
+    ):
+        assert example in message
+    ready = [line.split(":")[0].strip() for line in message.splitlines() if "[ready]" in line]
+    assert ready == ["local"]  # no credentials in the environment; Ollama needs none
+
+
+def test_T_P8_17_skip_marks_the_providers_that_are_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        skip_unless_credentials("anthropic")
+    lines = str(skipped.value).splitlines()
+    ready = [line.split(":")[0].strip() for line in lines if "[ready]" in line]
+    assert ready == ["OpenAI", "local"]

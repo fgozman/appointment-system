@@ -175,7 +175,8 @@ Reports go to `tests/eval/reports/`; prices per million tokens are in `tests/eva
 Only these tests read the provider credentials in your shell; every other test runs without them.
 A model whose credentials are unset is skipped, naming them (`anthropic`: `ANTHROPIC_API_KEY`,
 `openai_compatible`: `OPENAI_API_KEY`, `bedrock`: `AWS_REGION`, `vertex`: `GOOGLE_CLOUD_PROJECT`;
-`ollama` needs none). Show the reasons with `-rs`.
+`ollama` needs none). Show the reasons with `-rs`: the message recommends Anthropic, OpenAI,
+Google or a local Ollama model as `EVAL_MODELS` values and marks `[ready]` those whose credentials are set.
 
 ### Viewing conversation traces locally
 

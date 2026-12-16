@@ -100,11 +100,31 @@ CREDENTIALS: dict[str, tuple[str, ...]] = {
 }
 
 
+# Recommended instead (`EVAL_MODELS` values); fill in `<model>` with the provider's model id.
+RECOMMENDED = (
+    ("Anthropic", "anthropic:claude-haiku-5-5", "anthropic"),
+    ("OpenAI", "openai_compatible:<model>", "openai_compatible"),
+    ("Google", "vertex:<model>", "vertex"),
+    ("local", "ollama:llama3.1@http://localhost:11434", "ollama"),
+)
+
+
+def _missing(provider: str) -> list[str]:
+    return [n for n in CREDENTIALS.get(provider, ()) if not os.environ.get(n, "").strip()]
+
+
 def skip_unless_credentials(provider: str) -> None:
-    """Skips the evaluation, naming the variables, when the provider's are unset or blank."""
-    missing = [n for n in CREDENTIALS.get(provider, ()) if not os.environ.get(n, "").strip()]
-    if missing:
-        pytest.skip(f"EVAL_MODELS uses {provider}: set {', '.join(missing)}")
+    """Skips the evaluation when the provider's variables are unset or blank, naming them and
+    recommending Anthropic, OpenAI, Google or a local model (ready = credentials set)."""
+    missing = _missing(provider)
+    if not missing:
+        return
+    lines = [f"EVAL_MODELS uses {provider}: set {', '.join(missing)}, or use one of:"]
+    for label, example, other in RECOMMENDED:
+        needs = ", ".join(CREDENTIALS[other]) or "no key, `ollama serve`"
+        ready = "" if _missing(other) else " [ready]"
+        lines.append(f"  {label}: EVAL_MODELS={example} ({needs}){ready}")
+    pytest.skip("\n".join(lines))
 
 
 async def _answer(node: str, model: ChatModel, text: str) -> Any:

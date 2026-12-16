@@ -15,7 +15,7 @@ from appointments.conversation.registry import ModelSpec
 from appointments.ports.chat_model import ChatModel
 from tests.api.booking import TUESDAY, Desk, desk, local, utc
 from tests.api.conversation import Chat, chat, reply_ids, text_of
-from tests.eval.harness import parse_models
+from tests.eval.harness import parse_models, skip_unless_credentials
 from tests.fakes.chat_model import FakeChatModelFactory
 
 __all__ = ["chat", "desk"]
@@ -45,6 +45,7 @@ class RealUnderstanding(FakeChatModelFactory):
 
 @pytest.fixture
 def chat_models() -> FakeChatModelFactory:
+    skip_unless_credentials(PROVIDER)  # before building the real model
     return RealUnderstanding()
 
 

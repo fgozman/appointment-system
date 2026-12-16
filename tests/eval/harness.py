@@ -3,10 +3,13 @@ one model and reports accuracy per language, tokens and cost. Datasets live in
 `tests/eval/data/<node>.jsonl` as `{"language", "text", "expected"}` lines."""
 
 import json
+import os
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from appointments.conversation.classify_reply import classify_reply
 from appointments.conversation.nodes.understand import understand_message
@@ -84,6 +87,24 @@ def parse_models(value: str) -> list[tuple[str, str, str | None]]:
         name, _, base_url = rest.partition("@")
         models.append((provider, name, base_url or None))
     return models
+
+
+# What each provider needs in the environment (README); Ollama needs only its `base_url`.
+# AWS and Google keys themselves may come from a profile or default credentials.
+CREDENTIALS: dict[str, tuple[str, ...]] = {
+    "anthropic": ("ANTHROPIC_API_KEY",),
+    "openai_compatible": ("OPENAI_API_KEY",),
+    "bedrock": ("AWS_REGION",),
+    "vertex": ("GOOGLE_CLOUD_PROJECT",),
+    "ollama": (),
+}
+
+
+def skip_unless_credentials(provider: str) -> None:
+    """Skips the evaluation, naming the variables, when the provider's are unset or blank."""
+    missing = [n for n in CREDENTIALS.get(provider, ()) if not os.environ.get(n, "").strip()]
+    if missing:
+        pytest.skip(f"EVAL_MODELS uses {provider}: set {', '.join(missing)}")
 
 
 async def _answer(node: str, model: ChatModel, text: str) -> Any:

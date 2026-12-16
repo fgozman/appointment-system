@@ -14,6 +14,7 @@ from tests.eval.harness import (
     evaluate,
     load_cases,
     parse_models,
+    skip_unless_credentials,
 )
 from tests.fakes.chat_model import FakeChatModel
 
@@ -84,3 +85,33 @@ def test_T_P8_17_models_to_evaluate_come_from_the_environment() -> None:
         ("anthropic", "claude-haiku-5-5", None),
         ("ollama", "llama3.1", "http://o:11434"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("provider", "names"),
+    [
+        ("anthropic", ["ANTHROPIC_API_KEY"]),
+        ("openai_compatible", ["OPENAI_API_KEY"]),
+        ("bedrock", ["AWS_REGION"]),
+        ("vertex", ["GOOGLE_CLOUD_PROJECT"]),
+    ],
+)
+def test_T_P8_17_missing_credentials_skip_and_name_the_variables(
+    provider: str, names: list[str]
+) -> None:
+    with pytest.raises(pytest.skip.Exception) as skipped:  # the autouse fixture cleared them
+        skip_unless_credentials(provider)
+    assert provider in str(skipped.value)
+    assert all(name in str(skipped.value) for name in names)
+
+
+def test_T_P8_17_present_credentials_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    skip_unless_credentials("anthropic")  # no skip
+    skip_unless_credentials("ollama")  # a local server: no credential
+
+
+def test_T_P8_17_blank_credential_counts_as_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", " ")
+    with pytest.raises(pytest.skip.Exception):
+        skip_unless_credentials("openai_compatible")

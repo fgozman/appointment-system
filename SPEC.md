@@ -706,7 +706,7 @@ Phase 8: no registry rows are seeded; a node without a row has no model (`ModelU
 | `translate_templates` (offline) | mid | `claude-sonnet-5-5` |
 | `evaluation_judge` (offline) | mid | `claude-sonnet-5-5` |
 
-Evaluation (T-P8-17): `tests/eval/data/<node>.jsonl` hold ≥ 50 labelled Romanian and English cases for `understand_message` (intent, part of day) and `classify_reply`; `uv run pytest -m eval` runs them against `EVAL_MODELS` (`provider:model[@base_url]`, comma separated) and reports accuracy per language, tokens (from the provider's usage) and cost (prices from `tests/eval/prices.json`).
+Evaluation (T-P8-17): `tests/eval/data/<node>.jsonl` hold ≥ 50 labelled Romanian and English cases for `understand_message` (intent, part of day) and `classify_reply`; `uv run pytest -m eval` runs them against `EVAL_MODELS` (`provider:model[@base_url]`, comma separated) and reports accuracy per language, tokens (from the provider's usage) and cost (prices from `tests/eval/prices.json`). A model whose provider credentials are unset or blank (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `AWS_REGION`, `GOOGLE_CLOUD_PROJECT`; Ollama none) is skipped with a message naming them.
 
 Development uses the Anthropic API with test data only. Production with real client data must use an EU-processing route (Claude on AWS Bedrock or Google Vertex in an EU region, Mistral, or self-hosted Ollama). Model choice per node: the cheapest model meeting the node's accuracy target on its evaluation dataset (`tests/eval/`, Langfuse datasets).
 

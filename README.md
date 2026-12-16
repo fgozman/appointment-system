@@ -172,6 +172,11 @@ EVAL_MODELS="anthropic:claude-haiku-5-5,ollama:llama3.1@http://localhost:11434" 
 
 Reports go to `tests/eval/reports/`; prices per million tokens are in `tests/eval/prices.json`.
 
+Only these tests read the provider credentials in your shell; every other test runs without them.
+A model whose credentials are unset is skipped, naming them (`anthropic`: `ANTHROPIC_API_KEY`,
+`openai_compatible`: `OPENAI_API_KEY`, `bedrock`: `AWS_REGION`, `vertex`: `GOOGLE_CLOUD_PROJECT`;
+`ollama` needs none). Show the reasons with `-rs`.
+
 ### Viewing conversation traces locally
 
 ```bash

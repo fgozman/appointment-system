@@ -35,7 +35,7 @@ _REWRITES = [
     (r"\b(\d{1,2})\.(\d{1,2})\b(?!\.\d)", r"\1/\2"),  # "12.03": a day, not 12:03
 ]
 _SETTINGS = {"PREFER_DATES_FROM": "future", "RETURN_AS_TIMEZONE_AWARE": False, "DATE_ORDER": "DMY"}
-_AT = r"(?:\b(?:at|la|ora|orele|ore)\s+)"
+_AT = r"(?:\b(?:at|hour|la|ora|orele|ore)\s+)"
 _MONTHS = r"(?:ian|feb|mar|apr|mai|may|iun|jun|iul|jul|aug|sep|oct|noi|nov|dec)"
 _CLOCK = re.compile(
     rf"{_AT}?\b(?P<h1>\d{{1,2}})(?::|h)(?P<m1>\d{{2}})\b\s*(?P<ap1>am|pm)?"  # 10:30, 10h30
@@ -44,7 +44,7 @@ _CLOCK = re.compile(
     rf"|{_AT}?\b(?P<h4>\d{{1,2}})\s*(?P<ap4>am|pm)\b"  # 2 pm
     rf"|{_AT}(?P<h5>\d{{1,2}})\b(?![./-]\d|\s*(?:de\s+)?{_MONTHS})"  # la 14 (not "la 5 martie")
 )
-_DANGLING = re.compile(r"\s*\b(?:at|la|ora|orele|ore)$")  # left after the time is taken
+_DANGLING = re.compile(r"\s*\b(?:at|hour|la|ora|orele|ore)$")  # left after the time is taken
 _TIME_TEXT = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 
@@ -108,9 +108,17 @@ def parse_day(phrase: str, now: datetime, tz: ZoneInfo) -> date | None:
     if not text.strip():
         return None
     base = now.astimezone(tz).replace(tzinfo=None)
-    found = dateparser.parse(
-        text, languages=["ro", "en"], settings={**_SETTINGS, "RELATIVE_BASE": base}
-    )
+    found = _parse(text, base, "future")
+    if found is None:
+        return None
+    if found.year == base.year + 1 and _parse(text, base, "current_period") == base.date():
+        return base.date()  # dateparser counts today's date ("16 December") as past
+    return found
+
+
+def _parse(text: str, base: datetime, prefer: str) -> date | None:
+    settings = {**_SETTINGS, "PREFER_DATES_FROM": prefer, "RELATIVE_BASE": base}
+    found = dateparser.parse(text, languages=["ro", "en"], settings=settings)
     return found.date() if found else None
 
 

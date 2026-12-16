@@ -160,3 +160,33 @@ def test_T_P8_03_midnight_am_and_an_impossible_time() -> None:
     impossible = resolve_wanted("tuesday 25:70", None, None, NOW, TZ)
     assert impossible is not None
     assert (impossible.start, impossible.at) == (local(date(2026, 3, 3), 0), None)
+
+
+@pytest.mark.parametrize(
+    "phrase", ["2 martie", "2 March", "March 2", "02/03", "2.03", "on 2 march"]
+)
+def test_T_P8_03_todays_date_typed_is_today_not_next_year(phrase: str) -> None:
+    found = resolve_range(phrase, None, NOW, TZ)
+    assert found == (local(date(2026, 3, 2), 0), local(date(2026, 3, 3), 0))
+
+
+def test_T_P8_03_todays_date_with_hour_and_minutes_in_words() -> None:
+    now = datetime(2026, 12, 16, 11, 0, tzinfo=UTC)  # 13:00 in Bucharest
+    found = resolve_wanted("16 December hour 16 and 30 minutes", None, None, now, TZ)
+    assert found is not None
+    assert found.at == datetime.combine(date(2026, 12, 16), time(16, 30), TZ)
+
+
+@pytest.mark.parametrize(
+    ("phrase", "day"),
+    [
+        ("2 martie 2027", date(2027, 3, 2)),
+        ("02/03/2027", date(2027, 3, 2)),
+        ("1 martie", date(2027, 3, 1)),
+    ],
+)
+def test_T_P8_03_an_explicit_year_or_a_past_day_is_still_read_as_said(
+    phrase: str, day: date
+) -> None:
+    found = resolve_range(phrase, None, NOW, TZ)
+    assert found == (local(day, 0), local(day + timedelta(days=1), 0))

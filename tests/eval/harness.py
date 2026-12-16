@@ -5,10 +5,12 @@ one model and reports accuracy per language, tokens and cost. Datasets live in
 import json
 import os
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
+import httpx
 import pytest
 
 from appointments.conversation.classify_reply import classify_reply
@@ -98,32 +100,62 @@ CREDENTIALS: dict[str, tuple[str, ...]] = {
     "vertex": ("GOOGLE_CLOUD_PROJECT",),
     "ollama": (),
 }
+OLLAMA_URL = "http://localhost:11434"
+Model = tuple[str, str, str | None]
 
-
-# Recommended instead (`EVAL_MODELS` values); fill in `<model>` with the provider's model id.
-RECOMMENDED = (
-    ("Anthropic", "anthropic:claude-haiku-5-5", "anthropic"),
-    ("OpenAI", "openai_compatible:<model>", "openai_compatible"),
-    ("Google", "vertex:<model>", "vertex"),
-    ("local", "ollama:llama3.1@http://localhost:11434", "ollama"),
+# Without `EVAL_MODELS`, the first of these whose credentials and model id are set is used
+# (label, provider, the model id or the variable that names it, base URL); Ollama is last.
+AUTOMATIC: tuple[tuple[str, str, str, str | None], ...] = (
+    ("Anthropic", "anthropic", "claude-haiku-5-5", None),
+    ("OpenAI", "openai_compatible", "$EVAL_OPENAI_MODEL", None),
+    ("Google", "vertex", "$EVAL_VERTEX_MODEL", None),
+    ("local", "ollama", "llama3.1", OLLAMA_URL),
 )
 
 
-def _missing(provider: str) -> list[str]:
-    return [n for n in CREDENTIALS.get(provider, ()) if not os.environ.get(n, "").strip()]
+def _set(environ: Mapping[str, str], name: str) -> str:
+    return environ.get(name, "").strip()
 
 
-def skip_unless_credentials(provider: str) -> None:
-    """Skips the evaluation when the provider's variables are unset or blank, naming them and
-    recommending Anthropic, OpenAI, Google or a local model (ready = credentials set)."""
+def _missing(provider: str, environ: Mapping[str, str] = os.environ) -> list[str]:
+    return [n for n in CREDENTIALS.get(provider, ()) if not _set(environ, n)]
+
+
+def eval_models(environ: Mapping[str, str]) -> list[Model]:
+    """`EVAL_MODELS` if set, else the first ready provider of `AUTOMATIC` (no network)."""
+    if _set(environ, "EVAL_MODELS"):
+        return parse_models(environ["EVAL_MODELS"])
+    for _, provider, model, base_url in AUTOMATIC:
+        name = _set(environ, model[1:]) if model.startswith("$") else model
+        if name and not _missing(provider, environ):
+            return [(provider, name, base_url)]
+    raise AssertionError("unreachable: Ollama needs no credentials")
+
+
+def skip_unless_credentials(provider: str, base_url: str | None = None) -> None:
+    """Skips the evaluation when the provider's variables are unset or blank, or a local
+    Ollama does not answer, recommending Anthropic, OpenAI, Google or a local model."""
     missing = _missing(provider)
-    if not missing:
-        return
-    lines = [f"EVAL_MODELS uses {provider}: set {', '.join(missing)}, or use one of:"]
-    for label, example, other in RECOMMENDED:
-        needs = ", ".join(CREDENTIALS[other]) or "no key, `ollama serve`"
-        ready = "" if _missing(other) else " [ready]"
-        lines.append(f"  {label}: EVAL_MODELS={example} ({needs}){ready}")
+    if missing:
+        _skip(f"EVAL_MODELS uses {provider}: set {', '.join(missing)}")
+    if provider == "ollama":
+        url = base_url or OLLAMA_URL
+        try:
+            httpx.get(f"{url}/api/tags", timeout=2).raise_for_status()
+        except httpx.HTTPError:
+            _skip(f"Ollama at {url} does not answer (run `ollama serve`)")
+
+
+def _skip(reason: str) -> NoReturn:
+    lines = [f"{reason}, or use one of:"]
+    for label, provider, model, base_url in AUTOMATIC:
+        needs = list(CREDENTIALS[provider]) + ([model[1:]] if model.startswith("$") else [])
+        shown = "<model>" if model.startswith("$") else model
+        example = f"{provider}:{shown}" + (f"@{base_url}" if base_url else "")
+        ready = "" if not needs or any(not _set(os.environ, n) for n in needs) else " [ready]"
+        shown_needs = ", ".join(needs) or "no key, needs `ollama serve`"
+        lines.append(f"  {label}: EVAL_MODELS={example} ({shown_needs}){ready}")
+    lines.append("Without EVAL_MODELS the first one whose variables are all set is used.")
     pytest.skip("\n".join(lines))
 
 

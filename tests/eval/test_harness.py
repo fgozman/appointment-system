@@ -3,7 +3,9 @@
 
 from collections import Counter
 
+import httpx
 import pytest
+import respx
 from pydantic import BaseModel
 
 from appointments.adapters.chat_models import Usage
@@ -11,6 +13,7 @@ from tests.eval.harness import (
     NODES,
     Case,
     Price,
+    eval_models,
     evaluate,
     load_cases,
     parse_models,
@@ -108,7 +111,6 @@ def test_T_P8_17_missing_credentials_skip_and_name_the_variables(
 def test_T_P8_17_present_credentials_run(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
     skip_unless_credentials("anthropic")  # no skip
-    skip_unless_credentials("ollama")  # a local server: no credential
 
 
 def test_T_P8_17_blank_credential_counts_as_missing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -129,13 +131,62 @@ def test_T_P8_17_skip_recommends_anthropic_openai_google_or_local() -> None:
     ):
         assert example in message
     ready = [line.split(":")[0].strip() for line in message.splitlines() if "[ready]" in line]
-    assert ready == ["local"]  # no credentials in the environment; Ollama needs none
+    assert ready == []  # no credentials set; Ollama has none to set, so never [ready]
 
 
 def test_T_P8_17_skip_marks_the_providers_that_are_ready(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "p")  # no EVAL_VERTEX_MODEL: not ready
+    monkeypatch.setenv("EVAL_OPENAI_MODEL", "o1")
     with pytest.raises(pytest.skip.Exception) as skipped:
         skip_unless_credentials("anthropic")
     lines = str(skipped.value).splitlines()
     ready = [line.split(":")[0].strip() for line in lines if "[ready]" in line]
-    assert ready == ["OpenAI", "local"]
+    assert ready == ["OpenAI"]
+
+
+OLLAMA = ("ollama", "llama3.1", "http://localhost:11434")
+
+
+@pytest.mark.parametrize(
+    ("environ", "expected"),
+    [
+        ({"EVAL_MODELS": "vertex:m1", "ANTHROPIC_API_KEY": "k"}, [("vertex", "m1", None)]),
+        (
+            {"ANTHROPIC_API_KEY": "k", "OPENAI_API_KEY": "k"},
+            [("anthropic", "claude-haiku-5-5", None)],
+        ),
+        (
+            {"OPENAI_API_KEY": "k", "EVAL_OPENAI_MODEL": "o1", "GOOGLE_CLOUD_PROJECT": "p"},
+            [("openai_compatible", "o1", None)],
+        ),
+        (
+            {"OPENAI_API_KEY": "k", "GOOGLE_CLOUD_PROJECT": "p", "EVAL_VERTEX_MODEL": "g1"},
+            [("vertex", "g1", None)],
+        ),
+        ({"OPENAI_API_KEY": "k"}, [OLLAMA]),  # a key but no model id: not picked
+        ({"ANTHROPIC_API_KEY": " ", "EVAL_MODELS": " "}, [OLLAMA]),  # blank counts as unset
+        ({}, [OLLAMA]),
+    ],
+)
+def test_T_P8_17_without_eval_models_the_first_ready_provider_is_used(
+    environ: dict[str, str], expected: list[tuple[str, str, str | None]]
+) -> None:
+    assert eval_models(environ) == expected
+
+
+@respx.mock
+def test_T_P8_17_a_running_ollama_is_used() -> None:
+    respx.get("http://localhost:11434/api/tags").respond(200, json={"models": []})
+    skip_unless_credentials("ollama", "http://localhost:11434")  # no skip
+
+
+@respx.mock
+def test_T_P8_17_ollama_not_answering_skips_with_the_recommendations() -> None:
+    respx.get("http://o:11434/api/tags").mock(side_effect=httpx.ConnectError("refused"))
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        skip_unless_credentials("ollama", "http://o:11434")
+    message = str(skipped.value)
+    assert "http://o:11434" in message
+    assert "ollama serve" in message
+    assert "anthropic:claude-haiku-5-5" in message

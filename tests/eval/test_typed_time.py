@@ -19,7 +19,7 @@ from tests.eval.harness import (
     COMPANY,
     SERVICES,
     _OneModel,
-    parse_models,
+    eval_models,
     skip_unless_credentials,
 )
 
@@ -27,7 +27,7 @@ pytestmark = pytest.mark.eval
 
 TZ = ZoneInfo("Europe/Bucharest")
 NOW = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
-MODELS = parse_models(os.environ.get("EVAL_MODELS", "anthropic:claude-haiku-5-5"))
+MODELS = eval_models(os.environ)
 CASES = [
     ("12.03 la 10:30", date(2026, 3, 12), time(10, 30)),
     ("10/03 at 10:30", date(2026, 3, 10), time(10, 30)),
@@ -47,7 +47,7 @@ CASES = [
 async def test_T_P8_17_typed_day_and_time_give_the_wanted_start(
     provider: str, model: str, base_url: str | None, text: str, day: date, at: time
 ) -> None:
-    skip_unless_credentials(provider)
+    skip_unless_credentials(provider, base_url)
     chat = LangChainChatModel([build_chat_model(ModelSpec(provider, model, base_url))])
     state = {"company_id": str(COMPANY), "inbound": text, "services": SERVICES}
     understanding = (await understand_message(state, _OneModel(chat)))["understanding"]

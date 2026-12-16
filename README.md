@@ -177,6 +177,8 @@ A model whose credentials are unset is skipped, naming them (`anthropic`: `ANTHR
 `openai_compatible`: `OPENAI_API_KEY`, `bedrock`: `AWS_REGION`, `vertex`: `GOOGLE_CLOUD_PROJECT`;
 `ollama` needs none). Show the reasons with `-rs`: the message recommends Anthropic, OpenAI,
 Google or a local Ollama model as `EVAL_MODELS` values and marks `[ready]` those whose credentials are set.
+Without `EVAL_MODELS` the first ready one is used (Anthropic, OpenAI, Google, then a local Ollama,
+which is skipped if it does not answer).
 
 ### Viewing conversation traces locally
 
@@ -276,7 +278,9 @@ model registry (`/v1/model-registry`). The providers read their usual credential
 | `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | — | Send conversation traces to Langfuse; if any is empty, no traces |
 | `LANGFUSE_PORT` | `3000` | Compose only: host port of the local Langfuse |
 | `T_D_18_LANGFUSE_URL` | — | Tests only: reuse a running local Langfuse |
-| `EVAL_MODELS` | `anthropic:claude-haiku-5-5` | `-m eval` only: `provider:model[@base_url]`, comma separated |
+| `EVAL_MODELS` | first ready provider | `-m eval` only: `provider:model[@base_url]`, comma separated; unset → the first of `anthropic:claude-haiku-5-5` (`ANTHROPIC_API_KEY`), OpenAI (`OPENAI_API_KEY` + `EVAL_OPENAI_MODEL`), Google (`GOOGLE_CLOUD_PROJECT` + `EVAL_VERTEX_MODEL`), else `ollama:llama3.1@http://localhost:11434` |
+| `EVAL_OPENAI_MODEL` | | `-m eval` only: OpenAI model id when it is picked without `EVAL_MODELS` |
+| `EVAL_VERTEX_MODEL` | | `-m eval` only: Vertex (Google) model id when it is picked without `EVAL_MODELS` |
 
 ## Deployment
 

@@ -10,6 +10,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from appointments.services.sessions import TURN_LEASE
 from tests.api.booking import PHONE, TUESDAY, Desk, desk, local, utc
 from tests.api.conversation import CARDIO, Chat, chat, reply_ids, text_of, understood
 from tests.api.test_appointment_actions import client_token
@@ -188,6 +189,61 @@ async def test_T_P8_05_session_read_close_and_closed_session(chat: Chat, desk: D
         "assistant",
     ]
     assert session["messages"][1]["content"] == "cardio"
+
+
+async def test_T_P8_05_turn_is_counted_and_recorded_before_the_graph_runs(
+    chat: Chat, desk: Desk
+) -> None:
+    """SPEC 12.1 step (1): the locked session counts the turn and records the client's
+    message before the graph runs, so a concurrent turn sees the new count."""
+    await chat.start(language="en")
+    chat.models.for_node_model("understand_message").script(RuntimeError("graph failed"))
+
+    assert (await chat.send(expect=500, text="cardio"))["code"] == "internal_error"
+
+    assert (await _session_row(desk, chat.session_id)).turns == 1
+    messages = await _rows(
+        desk,
+        "SELECT role, content FROM messages WHERE session_id = :s ORDER BY created_at, seq",
+        s=chat.session_id,
+    )
+    assert [tuple(m) for m in messages][-1] == ("client", "cardio")
+    assert (await _session_row(desk, chat.session_id)).turn_started_at is None  # released
+
+
+async def _start_turn(desk: Desk, session_id: str, at: Any) -> None:
+    """Another request's turn in progress since `at`."""
+    await desk.conn.execute(
+        text("UPDATE sessions SET turn_started_at = :t WHERE id = :s"), {"t": at, "s": session_id}
+    )
+
+
+async def test_T_P8_05_message_during_a_running_turn_is_session_busy(
+    chat: Chat, desk: Desk, clock: Any
+) -> None:
+    await chat.start(language="en")
+    assert (await _session_row(desk, chat.session_id)).turn_started_at is None
+    await _start_turn(desk, chat.session_id, clock.now())
+
+    busy = await chat.send(expect=409, text="cardio")
+
+    assert busy["code"] == "session_busy"
+    row = await _session_row(desk, chat.session_id)
+    assert (row.turns, row.turn_started_at) == (0, clock.now())
+    messages = await _rows(desk, "SELECT 1 FROM messages WHERE role = 'client'")
+    assert messages == []  # the refused message is not recorded
+
+
+async def test_T_P8_05_a_turn_left_running_past_its_lease_no_longer_blocks(
+    chat: Chat, desk: Desk, clock: Any
+) -> None:
+    await chat.start(language="en")
+    await _start_turn(desk, chat.session_id, clock.now() - TURN_LEASE)
+
+    found = await chat.say("cardio", understood(service_text="cardio"))
+
+    assert found["session"]["turns"] == 1
+    assert (await _session_row(desk, chat.session_id)).turn_started_at is None
 
 
 async def test_T_P8_05_unknown_quick_reply_is_invalid(chat: Chat) -> None:

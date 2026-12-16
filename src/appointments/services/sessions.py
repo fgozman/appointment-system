@@ -1,13 +1,17 @@
 """Conversation sessions (SPEC 10.2 Conversation, Flow A): start, turns, read, close.
 
 A turn runs in three steps so no transaction stays open while a model thinks: (1) lock the
-open session, count the turn and record the client's message; (2) run the graph on the
-session's thread (nodes open their own short transactions); (3) record the replies and the
-session's new status. Transcripts never hold sensitive field answers.
+open session, mark the turn running (`turn_started_at`), count it and record the client's
+message; (2) run the graph on the session's thread (nodes open their own short
+transactions); (3) record the replies and the session's new status and end the turn. One
+turn per session at a time: a message while a turn started less than `TURN_LEASE` ago is
+409 `session_busy`. A failed turn is ended too, so the next message is taken; a crashed
+process leaves the mark, which stops counting after `TURN_LEASE`. Transcripts never hold
+sensitive field answers.
 """
 
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Coroutine, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, cast
@@ -30,6 +34,7 @@ from appointments.services.client_verification import client_for_token
 SENSITIVE_PLACEHOLDER = "[sensitive]"
 FINAL = ("closed", "handed_off", "expired")
 NUMBERED_CHANNELS = ("whatsapp", "sms")
+TURN_LEASE = timedelta(minutes=2)
 
 
 @dataclass(frozen=True)
@@ -87,10 +92,23 @@ class Conversations:
             await self._client_preferences(conn, company_id, client["id"], request, language)
             session = await self._insert_session(conn, company_id, client["id"], request, language)
             catalogue = await _catalogue(conn)
+        greeting = self._greet(session, client["id"], company, verified, catalogue, request)
+        return await self._ended_on_failure(company_id, session["id"], greeting)
+
+    async def _greet(
+        self,
+        session: dict[str, Any],
+        client_id: uuid.UUID,
+        company: dict[str, Any],
+        verified: bool,
+        catalogue: dict[str, Any],
+        request: StartRequest,
+    ) -> TurnResult:
+        company_id, language = session["company_id"], session["language"]
         base: dict[str, Any] = {
             "company_id": str(company_id),
             "session_id": str(session["id"]),
-            "client_id": str(client["id"]),
+            "client_id": str(client_id),
             "channel": request.channel,
             "language": language,
             "status": "open",
@@ -110,7 +128,7 @@ class Conversations:
             state = await self._run(session, turn_input(inbound=request.first_message))
             texts += state["texts"]
             transcript += [("assistant", t) for t in state["texts"]]
-        session = await self._finish(company_id, session["id"], state, transcript, turned=False)
+        session = await self._finish(company_id, session["id"], state, transcript)
         return TurnResult(session, state, texts, company["time_zone"])
 
     async def _client_preferences(
@@ -148,6 +166,7 @@ class Conversations:
                 graph_thread_id=text("gen_random_uuid()::text"),
                 started_at=self._now,
                 last_activity_at=self._now,
+                turn_started_at=self._now,  # the greeting is the first turn running
             )
             .returning(Session)
         )
@@ -169,27 +188,75 @@ class Conversations:
                 rejection = _closed()  # the expiry is committed (A6)
             elif session["status"] != "open":
                 raise _closed()
-            catalogue = await _catalogue(conn)
+            elif _turn_running(session, self._now):
+                raise AppError(409, "session_busy", "the previous message is still being answered")
+            else:
+                current = cast(State, (await self._graph.aget_state(_config(session))).values)
+                if quick_reply_id is None and session["channel"] in NUMBERED_CHANNELS:
+                    quick_reply_id = _numbered(current, text_in)
+                    text_in = None if quick_reply_id else text_in
+                _check_quick_reply(current, quick_reply_id)
+                session = await self._count_turn(
+                    conn, session, _transcribed(current, text_in, quick_reply_id)
+                )
+                catalogue = await _catalogue(conn)
         if rejection is not None:
             raise rejection
-        current = cast(State, (await self._graph.aget_state(_config(session))).values)
-        if quick_reply_id is None and session["channel"] in NUMBERED_CHANNELS:
-            quick_reply_id = _numbered(current, text_in)
-            text_in = None if quick_reply_id else text_in
-        _check_quick_reply(current, quick_reply_id)
         values = turn_input(
             inbound=text_in,
             quick_reply=quick_reply_id,
             **catalogue,
             company_languages=_languages(company),
         )
-        if session["turns"] + 1 >= company["max_turns_per_session"]:
+        if session["turns"] >= company["max_turns_per_session"]:
             values |= {"event": "max_turns", "handoff_reason": "max_turns"}
-        state = await self._run(session, values)
-        transcript = [("client", _transcribed(current, text_in, quick_reply_id))]
-        transcript += [("assistant", t) for t in state["texts"]]
-        session = await self._finish(company_id, session_id, state, transcript, turned=True)
+        session, state = await self._ended_on_failure(
+            company_id, session_id, self._answer(session, values)
+        )
         return TurnResult(session, state, list(state["texts"]), company["time_zone"])
+
+    async def _answer(
+        self, session: dict[str, Any], values: dict[str, Any]
+    ) -> tuple[dict[str, Any], State]:
+        state = await self._run(session, values)
+        transcript = [("assistant", t) for t in state["texts"]]
+        return await self._finish(session["company_id"], session["id"], state, transcript), state
+
+    async def _ended_on_failure[T](
+        self, company_id: uuid.UUID, session_id: uuid.UUID, turn: Coroutine[Any, Any, T]
+    ) -> T:
+        """Runs steps (2)-(3). If they fail (a node error, a cancelled request), the turn is
+        ended before the error propagates, so the session takes the next message."""
+        try:
+            return await turn
+        except BaseException:
+            async with self._deps.database.tenant(company_id) as conn:
+                await conn.execute(
+                    update(Session).where(Session.id == session_id).values(turn_started_at=None)
+                )
+            raise
+
+    async def _count_turn(
+        self, conn: AsyncConnection, session: dict[str, Any], client_text: str
+    ) -> dict[str, Any]:
+        """Step (1), under the session's row lock: a concurrent turn sees the new count."""
+        now = self._now
+        await conn.execute(
+            insert(Message).values(
+                company_id=session["company_id"],
+                session_id=session["id"],
+                role="client",
+                content=client_text,
+                created_at=now,
+            )
+        )
+        result = await conn.execute(
+            update(Session)
+            .where(Session.id == session["id"])
+            .values(turns=Session.turns + 1, last_activity_at=now, turn_started_at=now)
+            .returning(Session)
+        )
+        return dict(result.mappings().one())
 
     async def _run(self, session: dict[str, Any], values: dict[str, Any]) -> State:
         with turn_span(
@@ -210,7 +277,6 @@ class Conversations:
         session_id: uuid.UUID,
         state: State,
         transcript: Sequence[tuple[str, str]],
-        turned: bool,
     ) -> dict[str, Any]:
         now = self._now
         async with self._deps.database.tenant(company_id) as conn:
@@ -230,6 +296,7 @@ class Conversations:
                 "status": status,
                 "last_activity_at": now,
                 "language": language,
+                "turn_started_at": None,
             }
             await conn.execute(
                 update(Client)
@@ -239,8 +306,6 @@ class Conversations:
                 )
                 .values(language=language, updated_at=now)
             )
-            if turned:
-                values["turns"] = Session.turns + 1
             if status in FINAL:
                 values["ended_at"] = now
             result = await conn.execute(
@@ -320,6 +385,11 @@ def _languages(company: dict[str, Any]) -> dict[str, Any]:
 
 def _closed() -> AppError:
     return AppError(409, "session_closed", "the session is closed")
+
+
+def _turn_running(session: dict[str, Any], now: datetime) -> bool:
+    started: datetime | None = session["turn_started_at"]
+    return started is not None and now < started + TURN_LEASE
 
 
 def _is_idle(session: dict[str, Any], company: dict[str, Any], now: datetime) -> bool:

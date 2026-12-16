@@ -576,6 +576,7 @@ class Session(Base):
     started_at: Mapped[datetime] = mapped_column(server_default=NOW)
     last_activity_at: Mapped[datetime] = mapped_column(server_default=NOW)
     ended_at: Mapped[datetime | None]
+    turn_started_at: Mapped[datetime | None]  # 0019: the turn in progress (SPEC 12.1)
 
 
 class Message(Base):

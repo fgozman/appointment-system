@@ -205,6 +205,31 @@ async def test_T_P8_12_open_session_is_continued(
     assert session.turns == 1
 
 
+async def test_T_P8_12_message_while_the_session_is_busy_is_ignored(
+    api: httpx.AsyncClient,
+    desk: Desk,
+    known: uuid.UUID,
+    messaging: FakeMessaging,
+    clock: FakeClock,
+    chat_models: FakeChatModelFactory,
+) -> None:
+    chat_models.for_node_model("understand_message").script(understood(intent="other"))
+    await inbound(api, "salut")
+    (session,) = await _sessions(desk)
+    assert session.status == "open"
+    await desk.conn.execute(
+        text("UPDATE sessions SET turn_started_at = :t WHERE id = :s"),
+        {"t": clock.now(), "s": session.id},
+    )
+    sent = len(messaging.sent)
+
+    await inbound(api, "cardio")  # a second message while the first turn runs
+
+    (busy,) = await _sessions(desk)  # no second session started
+    assert busy.turns == 0
+    assert len(messaging.sent) == sent  # nothing sent: the running turn answers
+
+
 async def test_T_P8_12_reminder_reply_goes_to_flow_b_not_a_session(
     api: httpx.AsyncClient, desk: Desk, reminded: dict[str, Any]
 ) -> None:

@@ -177,6 +177,12 @@ async def _continue_session(
             row["company_id"], row["session_id"], message.text or "", None
         )
     except AppError as error:
+        if error.code == "session_busy":  # the running turn answers; this message is dropped
+            log.info(
+                "inbound message while the session is busy",
+                extra={"session_id": str(row["session_id"])},
+            )
+            return RouteOutcome("session_busy")
         if error.code != "session_closed":  # idle: expired now; a new session starts
             raise
         return None

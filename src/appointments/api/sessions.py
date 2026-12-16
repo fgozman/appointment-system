@@ -179,8 +179,9 @@ async def start_session(
 
 @router.post("/sessions/{session_id}/messages", response_model=SessionTurn)
 async def send_message(session_id: UUID, payload: SessionMessage, ctx: Conversation) -> Any:
-    """One client turn; a finished session → 409 `session_closed`; a `quick_reply_id`
-    not offered in the previous turn → 422 `invalid_request`."""
+    """One client turn; a finished session → 409 `session_closed`; another turn of the
+    session still running → 409 `session_busy`; a `quick_reply_id` not offered in the
+    previous turn → 422 `invalid_request`."""
     found = await ctx.services.conversations.message(
         ctx.company_id, session_id, payload.text, payload.quick_reply_id
     )

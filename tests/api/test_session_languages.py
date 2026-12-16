@@ -81,7 +81,8 @@ async def test_T_P8_13_pivot_language_is_translated_in_and_out(
     chat.models.for_node_model("understand_message").script(
         understood(service_text="cardiology", date_phrase="tomorrow")
     )
-    pivot.script({"texts": ["UK: вільні години"]})  # the reply; slot labels stay as they are
+    # The reply and the next-day label; slot labels stay as they are.
+    pivot.script({"texts": ["UK: вільні години", "UK: наступний день"]})
 
     found = await chat.send(text=UK)
 
@@ -93,6 +94,8 @@ async def test_T_P8_13_pivot_language_is_translated_in_and_out(
     assert "English" in into.system
     assert "Free times for" in out.user
     assert text_of(found) == "UK: вільні години"
+    assert "Next free day" in out.user
+    assert found["quick_replies"][-1]["label"] == "UK: наступний день"
     assert found["session"]["language"] == "uk"
 
 
@@ -139,9 +142,10 @@ async def test_T_P8_13_language_without_built_in_texts_is_written_by_the_model(
     languages.table["je voudrais un rendez-vous en cardiologie"] = ("fr", 0.97)
     await chat.start()
     writer = chat.models.for_node_model("write_reply")
-    writer.script({"texts": ["Créneaux libres"]})
+    writer.script({"texts": ["Créneaux libres", "Jour libre suivant"]})
     found = await chat.say(
         "je voudrais un rendez-vous en cardiologie", understood(service_text="cardiologie")
     )
     assert text_of(found) == "Créneaux libres"
+    assert found["quick_replies"][-1]["label"] == "Jour libre suivant"
     assert "fr" in writer.calls[0].system

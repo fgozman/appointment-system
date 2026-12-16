@@ -169,6 +169,11 @@ def resolve_wanted(
     return Wanted(_at(found_day, start_hour, tz), _at(found_day, end_hour, tz))
 
 
+def day_range(day: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
+    """The local day `[00:00, next 00:00)` in `tz`."""
+    return _at(day, 0, tz), _at(day, 24, tz)
+
+
 def _listed_day(listed: Sequence[datetime], at: time, tz: ZoneInfo) -> date:
     starts = sorted(s.astimezone(tz) for s in listed)
     same = next((s for s in starts if s.time() == at), starts[0])

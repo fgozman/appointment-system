@@ -226,6 +226,50 @@ async def test_BR15_blocked_client_cannot_start_a_session(chat: Chat, desk: Desk
     assert problem["code"] == "client_restricted"
 
 
+# --- T-P8-05: another day: the next free day, or a typed day ---------------------------------
+
+NEXT_TUESDAY = TUESDAY + timedelta(days=7)
+
+
+async def test_T_P8_05_next_free_day_lists_that_days_times(chat: Chat, desk: Desk) -> None:
+    await desk.set_service(max_horizon_days=10)  # Tuesdays 3 and 10 March only
+    await chat.start(language="en")
+    found = await chat.say(
+        "cardio tomorrow", understood(service_text="cardio", date_phrase="tomorrow")
+    )
+    assert reply_ids(found)[-1] == "day:2026-03-10"
+    assert "2026-03-10" in found["quick_replies"][-1]["label"]
+
+    later = await chat.pick("day:2026-03-10")
+
+    starts = [utc(s["start"]) for s in later["slots"]]
+    assert starts[0] == local(NEXT_TUESDAY, 9)
+    assert {s.date() for s in starts} == {local(NEXT_TUESDAY, 9).date()}
+    assert not [i for i in reply_ids(later) if i.startswith("day:")]  # nothing later
+    summary = await chat.pick(later["slots"][0]["quick_reply_id"])
+    assert utc(summary["summary"]["start"]) == local(NEXT_TUESDAY, 9)
+
+
+async def test_T_P8_05_slot_list_says_another_day_can_be_typed(chat: Chat) -> None:
+    await chat.start(language="ro")
+    found = await chat.say("cardio", understood(service_text="cardio"))
+    assert "altă zi" in text_of(found)
+    assert text_of(found).endswith(":")
+
+
+async def test_T_P8_05_nearest_times_offer_the_day_after_them(chat: Chat, desk: Desk) -> None:
+    await chat.start(language="en")
+    asked = await chat.say(
+        "cardio on Wednesday", understood(service_text="cardio", date_phrase="Wednesday")
+    )
+    assert "another day" in text_of(asked)
+    ids = reply_ids(asked)
+    assert ids[-3:] == ["day:2026-03-10", "waitlist:join", "waitlist:no"]
+    later = await chat.pick("day:2026-03-10")
+    assert utc(later["slots"][0]["start"]) == local(NEXT_TUESDAY, 9)
+    assert "waitlist:join" not in reply_ids(later)
+
+
 # --- T-P8-06: A1 no availability → waitlist -------------------------------------------------
 
 
@@ -344,6 +388,7 @@ async def test_T_P8_07_slot_taken_when_holding_shows_alternatives(chat: Chat, de
     assert sorry["summary"] is None
     assert "sorry" in text_of(sorry).lower()
     assert utc(sorry["slots"][0]["start"]) == local(TUESDAY, 9, 30)
+    assert reply_ids(sorry)[-1] == "day:2026-03-17"  # the day after the last one listed (10th)
 
 
 # --- T-P8-08: A4 answers only from FAQ content ----------------------------------------------

@@ -14,10 +14,11 @@ EN: dict[str, str] = {
     "not_understood": "Sorry, I did not understand.",
     "ask_field": "Please tell me: {label}.",
     "choose_resource": "Who would you like? You can also pick anyone.",
-    "slots": "Free times for {service} ({time_zone}){fee}:",
+    "slots": "Free times for {service} ({time_zone}){fee}. You can also write another day "
+    '(e.g. "Friday afternoon"):',
     "nearest_slots_or_waitlist": "There is nothing free then. Pick one of the nearest free "
     "times for {service} ({time_zone}){fee}, or join the waitlist and we will message you "
-    "when a time frees up:",
+    'when a time frees up. You can also write another day (e.g. "Friday afternoon"):',
     "no_slots": "There are no free times for {service} at the moment.",
     "offer_waitlist": "Would you like to join the waitlist? We will message you when a "
     "time frees up.",
@@ -26,7 +27,8 @@ EN: dict[str, str] = {
     "minutes before.",
     "booked": "Booked! Your reference is {reference_code}: {service} on {start_local} "
     "({time_zone}).",
-    "slot_lost": "Sorry, that time is no longer available. The nearest free times ({time_zone}):",
+    "slot_lost": "Sorry, that time is no longer available. The nearest free times "
+    "({time_zone}); you can also write another day:",
     "booking_failed": "Sorry, the booking could not be completed. {detail}",
     "waitlist_joined": "You are on the waitlist for {service} from {from_local} to "
     "{until_local} ({time_zone}). We will message you if a time frees up.",
@@ -54,6 +56,7 @@ EN: dict[str, str] = {
     "label_any": "Anyone",
     "label_waitlist_join": "Join the waitlist",
     "label_waitlist_no": "No, thanks",
+    "label_next_day": "Next free day ({day})",
     "label_slot": "{start_local}",
     "label_name": "{name}",
     "client_limit": "You already have the most active appointments allowed for this service.",
@@ -70,10 +73,12 @@ RO: dict[str, str] = {
     "not_understood": "Ne pare rău, nu am înțeles.",
     "ask_field": "Vă rugăm să ne spuneți: {label}.",
     "choose_resource": "Pe cine preferați? Puteți alege și pe oricine.",
-    "slots": "Ore libere pentru {service} ({time_zone}){fee}:",
+    "slots": "Ore libere pentru {service} ({time_zone}){fee}. Puteți scrie și altă zi "
+    "(ex. „vineri după-amiază”):",
     "nearest_slots_or_waitlist": "Nu este nimic liber atunci. Alegeți una dintre cele mai "
     "apropiate ore libere pentru {service} ({time_zone}){fee} sau intrați pe lista de "
-    "așteptare și vă scriem când se eliberează o oră:",
+    "așteptare și vă scriem când se eliberează o oră. Puteți scrie și altă zi "
+    "(ex. „vineri după-amiază”):",
     "no_slots": "Momentan nu sunt ore libere pentru {service}.",
     "offer_waitlist": "Doriți să intrați pe lista de așteptare? Vă scriem când se "
     "eliberează o oră.",
@@ -83,7 +88,7 @@ RO: dict[str, str] = {
     "booked": "Programare făcută! Referința dvs. este {reference_code}: {service} pe "
     "{start_local} ({time_zone}).",
     "slot_lost": "Ne pare rău, ora nu mai este disponibilă. Cele mai apropiate ore libere "
-    "({time_zone}):",
+    "({time_zone}); puteți scrie și altă zi:",
     "booking_failed": "Ne pare rău, programarea nu a putut fi făcută. {detail}",
     "waitlist_joined": "Sunteți pe lista de așteptare pentru {service} între {from_local} și "
     "{until_local} ({time_zone}). Vă scriem dacă se eliberează o oră.",
@@ -112,6 +117,7 @@ RO: dict[str, str] = {
     "label_any": "Oricine",
     "label_waitlist_join": "Intru pe lista de așteptare",
     "label_waitlist_no": "Nu, mulțumesc",
+    "label_next_day": "Următoarea zi liberă ({day})",
     "label_slot": "{start_local}",
     "label_name": "{name}",
     "client_limit": "Aveți deja numărul maxim de programări active pentru acest serviciu.",

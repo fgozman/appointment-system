@@ -8,12 +8,13 @@ commit (9-11); no slots → nearest ones and the waitlist (A1); a lost slot → 
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from appointments.conversation.dates import day_range
 from appointments.conversation.deps import Deps
 from appointments.conversation.state import Prompt, QuickReply, Reply, State, repeat_prompt
 from appointments.db.models import Appointment, Client, Company, Location, Service
@@ -172,6 +173,11 @@ async def _on_quick_reply(turn: Turn, quick_id: str) -> None:
     elif quick_id == "change":
         await _release(turn)
         await _advance(turn)
+    elif kind == "day":  # the next free day: its slots, as if the client had typed it
+        ctx = await service_context(turn.conn, uuid.UUID(turn.get("service_id")))
+        start, end = day_range(date.fromisoformat(value), ctx.time_zone)
+        turn.set(range_from=start.isoformat(), range_to=end.isoformat(), wanted_start=None)
+        await _advance(turn)
     elif kind == "existing":
         await _on_existing(turn, value)
     elif quick_id == "waitlist:join":
@@ -306,6 +312,7 @@ async def _offer_slots(turn: Turn, ctx: Context, lost_at: datetime | None = None
         if wanted.slots and at is None:
             turn.say("slots", **values)
             _show(turn, ctx, wanted.slots)
+            await _offer_next_day(turn, ctx, query, wanted.slots)
             return
     everywhere = await find_slots(turn.conn, ctx, limit=ALL_SLOTS, **query)
     target = lost_at or at or _time(turn.get("range_from")) or turn.now
@@ -320,9 +327,23 @@ async def _offer_slots(turn: Turn, ctx: Context, lost_at: datetime | None = None
         turn.say("offer_waitlist")
     if nearest:
         _show(turn, ctx, nearest)
+        await _offer_next_day(turn, ctx, query, nearest)
     if lost_at is None:
         turn.offer("waitlist:join", "label_waitlist_join")
         turn.offer("waitlist:no", "label_waitlist_no")
+
+
+async def _offer_next_day(
+    turn: Turn, ctx: Context, query: dict[str, Any], shown: Sequence[Slot]
+) -> None:
+    """The first local day after the last shown slot's day with a free slot, if any."""
+    tz = ctx.time_zone
+    last_day = max(s.start for s in shown).astimezone(tz).date()
+    after, _ = day_range(last_day + timedelta(days=1), tz)
+    later = await find_slots(turn.conn, ctx, window_from=after, limit=1, **query)
+    if later.slots:
+        day = later.slots[0].start.astimezone(tz).date().isoformat()
+        turn.offer(f"day:{day}", "label_next_day", day=day)
 
 
 def _start(slot: Slot) -> datetime:

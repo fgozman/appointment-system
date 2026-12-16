@@ -33,8 +33,16 @@ die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 stop_api() {
   if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-    kill "$(cat "$PID_FILE")"
-    echo "API stopped (pid $(cat "$PID_FILE"))"
+    local pid
+    pid=$(cat "$PID_FILE")
+    kill "$pid"
+    # The API keeps serving for SHUTDOWN_DRAIN_SECONDS (default 10) after SIGTERM.
+    for _ in $(seq 1 60); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.5
+    done
+    kill -0 "$pid" 2>/dev/null && die "API (pid $pid) did not stop within 30 s"
+    echo "API stopped (pid $pid)"
   fi
   rm -f "$PID_FILE"
 }

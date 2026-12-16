@@ -228,7 +228,7 @@ def _not_understood(turn: Turn) -> None:
     turn.repeated = repeat_prompt(turn.state, apology)
 
 
-FACTS = ("service_text", "resource_text", "date_phrase", "part_of_day", "party_size")
+FACTS = ("service_text", "resource_text", "date_phrase", "part_of_day", "time", "party_size")
 
 
 def _recognised(turn: Turn, understanding: dict[str, Any]) -> bool:

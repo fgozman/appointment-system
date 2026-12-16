@@ -828,6 +828,24 @@ async def test_T_P8_05_typed_time_that_is_taken_shows_the_nearest_times(
     assert [a.status for a in await _appointments(desk)] == ["booked"]  # nothing held
 
 
+async def test_T_P8_05_typed_time_alone_while_times_are_offered_is_understood(
+    chat: Chat, desk: Desk
+) -> None:
+    await desk.booked(local(TUESDAY, 10, 30))
+    await desk.booked(local(TUESDAY, 11, 30))
+    await chat.start(language="en")
+    await chat.say("cardio", understood(service_text="cardio"))
+    await chat.say("tuesday 10:30", understood(date_phrase="tuesday 10:30"))
+
+    asked = await chat.say("la ora 11:30", understood(intent="other", time="11:30"))
+
+    assert "did not understand" not in text_of(asked)
+    assert "nothing free then" in text_of(asked)
+    starts = [utc(s["start"]) for s in asked["slots"]]
+    assert local(TUESDAY, 11, 30) not in starts
+    assert {local(TUESDAY, 10), local(TUESDAY, 11)} <= set(starts)
+
+
 async def test_T_P8_05_change_after_a_typed_time_lists_the_slots_again(
     chat: Chat, desk: Desk
 ) -> None:

@@ -1,6 +1,11 @@
 """In-process counters on the injected clock: per-key rate limits (SPEC 10.1, T-P2-40) and
 repeated authentication failures per source (BR-24). Each API process counts on its own;
-the edge adds per-IP limits (DEPLOYMENT.md 10)."""
+the edge adds per-IP limits (DEPLOYMENT.md 10).
+
+Both tables hold at most `MAX_TRACKED` entries, kept oldest first. A full table first drops
+entries that no longer count (past windows, failures outside the window); it never forgets
+a live rate-limit counter, so flooding it with new keys cannot reset anyone's limit: a new
+key that does not fit is refused until the window resets."""
 
 import math
 from collections import deque
@@ -24,15 +29,22 @@ class FixedWindowRateLimiter:
             now.timestamp() // self._window.total_seconds() * self._window.total_seconds(),
             now.tzinfo,
         )
-        window_start, count = self._counts.get(key, (start, 0))
+        retry_after = max(1, math.ceil((start + self._window - now).total_seconds()))
+        window_start, count = self._counts.pop(key, (start, 0))
         if window_start != start:
             count = 0
-        if len(self._counts) >= MAX_TRACKED and key not in self._counts:
-            self._counts.clear()
-        self._counts[key] = (start, count + 1)
-        if count + 1 <= limit:
-            return None
-        return max(1, math.ceil((start + self._window - now).total_seconds()))
+        self._drop_past_windows(start)
+        if len(self._counts) >= MAX_TRACKED:
+            return retry_after
+        self._counts[key] = (start, count + 1)  # (re)inserted last: oldest windows first
+        return None if count + 1 <= limit else retry_after
+
+    def _drop_past_windows(self, start: datetime) -> None:
+        while self._counts:
+            oldest = next(iter(self._counts))
+            if self._counts[oldest][0] == start:
+                return
+            del self._counts[oldest]
 
 
 class FailureTracker:
@@ -46,9 +58,9 @@ class FailureTracker:
 
     def failed(self, source: str) -> bool:
         now = self._clock.now()
-        if len(self._failures) >= MAX_TRACKED and source not in self._failures:
-            self._failures.clear()
-        times = self._failures.setdefault(source, deque())
+        times = self._failures.pop(source, deque())
+        self._make_room(now)
+        self._failures[source] = times  # (re)inserted last: least recently failed first
         times.append(now)
         while times and now - times[0] >= self.window:
             times.popleft()
@@ -56,3 +68,13 @@ class FailureTracker:
             del self._failures[source]
             return True
         return False
+
+    def _make_room(self, now: datetime) -> None:
+        """Drops sources whose failures all fell out of the window, then, if still full,
+        the least recently failed ones."""
+        while self._failures:
+            oldest = next(iter(self._failures))
+            stale = now - self._failures[oldest][-1] >= self.window
+            if not stale and len(self._failures) < MAX_TRACKED:
+                return
+            del self._failures[oldest]

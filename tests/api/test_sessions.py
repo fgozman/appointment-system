@@ -400,6 +400,25 @@ async def test_T_P8_05_facts_from_the_message_and_a_typed_confirmation(
     assert "[sensitive]" in contents
 
 
+async def test_T_P8_04_understand_message_sees_service_names_and_open_field_keys(
+    chat: Chat, desk: Desk
+) -> None:
+    fields = (
+        '[{"key": "reason", "label": "Reason", "type": "text", "sensitive": false},'
+        ' {"key": "cnp", "label": "Personal ID", "type": "text", "sensitive": true}]'
+    )
+    await desk.conn.execute(
+        text("UPDATE services SET required_fields = CAST(:f AS jsonb) WHERE id = :s"),
+        {"f": fields, "s": desk.service_id},
+    )
+    await chat.start(language="en")
+    await chat.say("Vreau consultatie", understood(service_text="consultatie"))
+    (prompt,) = [p for p in chat.models.prompts() if p.schema.__name__ == "Understanding"]
+    assert f"The company's services: {CARDIO}." in prompt.system
+    assert "reason" in prompt.system
+    assert "cnp" not in prompt.system  # sensitive keys are asked directly (T-P8-14)
+
+
 async def test_T_P8_05_unknown_service_is_not_understood(chat: Chat) -> None:
     await chat.start(language="en")
     asked = await chat.say("pizza", understood(service_text="pizza"))

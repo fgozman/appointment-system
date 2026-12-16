@@ -682,6 +682,8 @@ Phase 8 decisions:
 }
 ```
 
+Input: the client's message, the names of the company's active services and the non-sensitive booking field keys of those services (loaded by the session service every turn); never sensitive values or one-time codes.
+
 Validated with Pydantic. Invalid → retry once with the validation error appended; still invalid → `escalate`.
 
 ### 12.3 Model registry

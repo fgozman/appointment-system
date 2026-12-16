@@ -15,7 +15,7 @@ from appointments.adapters.chat_models import LangChainChatModel, build_chat_mod
 from appointments.conversation.dates import resolve_wanted
 from appointments.conversation.nodes.understand import understand_message
 from appointments.conversation.registry import ModelSpec
-from tests.eval.harness import COMPANY, SERVICE_NAMES, _OneModel, parse_models
+from tests.eval.harness import COMPANY, SERVICES, _OneModel, parse_models
 
 pytestmark = pytest.mark.eval
 
@@ -42,7 +42,7 @@ async def test_T_P8_17_typed_day_and_time_give_the_wanted_start(
     provider: str, model: str, base_url: str | None, text: str, day: date, at: time
 ) -> None:
     chat = LangChainChatModel([build_chat_model(ModelSpec(provider, model, base_url))])
-    state = {"company_id": str(COMPANY), "inbound": text, "service_names": SERVICE_NAMES}
+    state = {"company_id": str(COMPANY), "inbound": text, "services": SERVICES}
     understanding = (await understand_message(state, _OneModel(chat)))["understanding"]
     assert understanding is not None
     found = resolve_wanted(

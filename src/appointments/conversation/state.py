@@ -41,6 +41,7 @@ class State(TypedDict, total=False):
     verified: bool  # BR-07: the client proved the contact (client token, own phone)
     # Catalogue for this turn (loaded by the session service)
     services: list[dict[str, str]]
+    field_keys: list[str]  # non-sensitive booking field keys of the active services
     # Booking in progress
     step: str
     service_id: str | None

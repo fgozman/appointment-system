@@ -24,7 +24,8 @@ VALID: dict[str, Any] = {
 
 
 def _state(text: str = "cardiologie mâine după-amiază") -> dict[str, object]:
-    return {"company_id": str(COMPANY), "inbound": text, "service_names": ["Cardiologie"]}
+    services = [{"id": str(COMPANY), "name": "Cardiologie"}]
+    return {"company_id": str(COMPANY), "inbound": text, "services": services}
 
 
 async def test_T_P8_02_valid_output_is_parsed() -> None:

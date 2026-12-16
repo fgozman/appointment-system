@@ -86,7 +86,7 @@ class Conversations:
             language = request.language or client["language"] or company["default_language"]
             await self._client_preferences(conn, company_id, client["id"], request, language)
             session = await self._insert_session(conn, company_id, client["id"], request, language)
-            services = await _services(conn)
+            catalogue = await _catalogue(conn)
         base: dict[str, Any] = {
             "company_id": str(company_id),
             "session_id": str(session["id"]),
@@ -100,7 +100,7 @@ class Conversations:
             "step": "intent",
             "booking_data": {},
             "unrecognised": 0,
-            "services": services,
+            **catalogue,
         }
         state = await self._run(session, turn_input(event="start", **base))
         texts = list(state["texts"])
@@ -169,7 +169,7 @@ class Conversations:
                 rejection = _closed()  # the expiry is committed (A6)
             elif session["status"] != "open":
                 raise _closed()
-            services = await _services(conn)
+            catalogue = await _catalogue(conn)
         if rejection is not None:
             raise rejection
         current = cast(State, (await self._graph.aget_state(_config(session))).values)
@@ -180,7 +180,7 @@ class Conversations:
         values = turn_input(
             inbound=text_in,
             quick_reply=quick_reply_id,
-            services=services,
+            **catalogue,
             company_languages=_languages(company),
         )
         if session["turns"] + 1 >= company["max_turns_per_session"]:
@@ -352,9 +352,20 @@ async def claim_idle(
     return None if row is None else dict(row)
 
 
-async def _services(conn: AsyncConnection) -> list[dict[str, str]]:
-    query = select(Service.id, Service.name).where(Service.active.is_(True)).order_by(Service.name)
-    return [{"id": str(r.id), "name": r.name} for r in await conn.execute(query)]
+async def _catalogue(conn: AsyncConnection) -> dict[str, Any]:
+    """Active services and their non-sensitive booking field keys (what `understand_message`
+    may extract; sensitive fields are always asked directly)."""
+    query = (
+        select(Service.id, Service.name, Service.required_fields)
+        .where(Service.active.is_(True))
+        .order_by(Service.name)
+    )
+    rows = list(await conn.execute(query))
+    keys = {f["key"] for r in rows for f in r.required_fields or [] if not f.get("sensitive")}
+    return {
+        "services": [{"id": str(r.id), "name": r.name} for r in rows],
+        "field_keys": sorted(keys),
+    }
 
 
 def _numbered(state: State, text_in: str | None) -> str | None:

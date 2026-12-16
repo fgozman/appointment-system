@@ -25,6 +25,8 @@ SERVICE_NAMES = [
     "Cerere carte funciară",
     "Plată impozit",
 ]
+# As the session service loads it (`services` in the conversation state).
+SERVICES = [{"id": str(uuid.UUID(int=n + 1)), "name": name} for n, name in enumerate(SERVICE_NAMES)]
 
 
 @dataclass(frozen=True)
@@ -88,7 +90,7 @@ async def _answer(node: str, model: ChatModel, text: str) -> Any:
     factory = _OneModel(model)
     if node == "classify_reply":
         return await classify_reply(factory, COMPANY, text)
-    state = {"company_id": str(COMPANY), "inbound": text, "service_names": SERVICE_NAMES}
+    state = {"company_id": str(COMPANY), "inbound": text, "services": SERVICES}
     return (await understand_message(state, factory))["understanding"]
 
 

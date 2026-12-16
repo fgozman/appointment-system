@@ -74,7 +74,7 @@ async def _ask(model: ChatModel, system: str, user: str) -> Understanding:
 async def understand_message(state: Mapping[str, Any], models: ChatModelFactory) -> dict[str, Any]:
     company_id = uuid.UUID(state["company_id"])
     system = SYSTEM.format(
-        services=", ".join(state.get("service_names", [])) or "none",
+        services=", ".join(s["name"] for s in state.get("services", [])) or "none",
         fields=", ".join(state.get("field_keys", [])) or "none",
     )
     user = str(state["inbound"])

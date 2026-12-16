@@ -3,10 +3,11 @@ service (fuzzy, then `match_service_fallback`), the resource of that service, th
 range in the company time zone, party size and known non-sensitive booking fields."""
 
 import uuid
+from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from appointments.conversation.dates import resolve_range
+from appointments.conversation.dates import resolve_wanted
 from appointments.conversation.deps import Deps
 from appointments.conversation.matching import Named, fuzzy_match
 from appointments.conversation.nodes.match import match_service
@@ -42,11 +43,19 @@ async def resolve_and_match(state: State, deps: Deps) -> dict[str, Any]:
         update["party_size"] = understanding["party_size"]
     async with deps.tenant(state) as conn:
         tz = ZoneInfo((await company_settings.get_settings(conn))["time_zone"])
-        found_range = resolve_range(
-            understanding.get("date_phrase"), understanding.get("part_of_day"), deps.clock.now(), tz
+        current = state.get("range_from")
+        wanted = resolve_wanted(
+            understanding.get("date_phrase"),
+            understanding.get("part_of_day"),
+            understanding.get("time"),
+            deps.clock.now(),
+            tz,
+            day=datetime.fromisoformat(current).astimezone(tz).date() if current else None,
         )
-        if found_range is not None:
-            update["range_from"], update["range_to"] = (t.isoformat() for t in found_range)
+        if wanted is not None:
+            update["range_from"] = wanted.start.isoformat()
+            update["range_to"] = wanted.end.isoformat()
+            update["wanted_start"] = wanted.at and wanted.at.isoformat()
         service_id = update.get("service_id", state.get("service_id"))
         if service_id:
             ctx = await service_context(conn, uuid.UUID(service_id))

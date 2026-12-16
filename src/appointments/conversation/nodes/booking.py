@@ -253,21 +253,27 @@ async def _offer_slots(turn: Turn, ctx: Context, lost_at: datetime | None = None
         "now": turn.now,
     }
     values = _slot_values(ctx)
+    at = None if lost_at else _time(turn.get("wanted_start"))
     if lost_at is None:
+        turn.set(wanted_start=None)  # used once: "change" lists the slots again
         wanted = await find_slots(
             turn.conn,
             ctx,
             window_from=_time(turn.get("range_from")),
             window_to=_time(turn.get("range_to")),
-            limit=ctx.slots_shown,
+            limit=ALL_SLOTS if at else ctx.slots_shown,
             **query,
         )
-        if wanted.slots:
+        exact = next((s for s in wanted.slots if s.start == at), None)
+        if exact is not None:  # the client typed a free time: as if they picked it
+            await _hold(turn, _option("typed", exact, ctx))
+            return
+        if wanted.slots and at is None:
             turn.say("slots", **values)
             _show(turn, ctx, wanted.slots)
             return
     everywhere = await find_slots(turn.conn, ctx, limit=ALL_SLOTS, **query)
-    target = lost_at or _time(turn.get("range_from")) or turn.now
+    target = lost_at or at or _time(turn.get("range_from")) or turn.now
     nearest = sorted(rules.nearest(everywhere.slots, target, ctx.slots_shown), key=_start)
     if nearest:
         turn.say("slot_lost" if lost_at else "nearest_slots", **values)
@@ -295,19 +301,24 @@ def _show(turn: Turn, ctx: Context, slots: Sequence[Slot]) -> None:
     options: dict[str, dict[str, Any]] = {}
     for n, slot in enumerate(slots):
         quick_id = f"slot:{n}"
-        options[quick_id] = {
-            "quick_reply_id": quick_id,
-            "start": slot.start.astimezone(tz).isoformat(),
-            "end": slot.end.astimezone(tz).isoformat(),
-            "resource_id": str(slot.resource_id),
-            "resource_name": slot.resource_name,
-            "location_id": slot.location_id and str(slot.location_id),
-        }
+        options[quick_id] = _option(quick_id, slot, ctx)
         start_local = local_time(slot.start, tz)
         turn.offer(quick_id, "label_slot", start_local=start_local, resource=slot.resource_name)
     turn.slots = list(options.values())
     turn.fee = _fee(ctx)
     turn.set(step="choose_slot", slot_options=options)
+
+
+def _option(quick_id: str, slot: Slot, ctx: Context) -> dict[str, Any]:
+    tz = ctx.time_zone
+    return {
+        "quick_reply_id": quick_id,
+        "start": slot.start.astimezone(tz).isoformat(),
+        "end": slot.end.astimezone(tz).isoformat(),
+        "resource_id": str(slot.resource_id),
+        "resource_name": slot.resource_name,
+        "location_id": slot.location_id and str(slot.location_id),
+    }
 
 
 def _fee(ctx: Context) -> dict[str, str] | None:

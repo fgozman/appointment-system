@@ -7,7 +7,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from appointments.conversation.dates import resolve_range
+from appointments.conversation.dates import resolve_range, resolve_wanted
 
 TZ = ZoneInfo("Europe/Bucharest")
 NOW = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)  # Monday 11:00 in Bucharest
@@ -80,3 +80,83 @@ def test_T_P8_03_tomorrow_afternoon_across_daylight_saving(now: datetime) -> Non
     assert start.astimezone(TZ).replace(tzinfo=None) == datetime.combine(tomorrow, time(12))
     assert end.astimezone(TZ).replace(tzinfo=None) == datetime.combine(tomorrow, time(17))
     assert end - start == timedelta(hours=5)
+
+
+# --- Day-first dates and a clock time (the client types day, hour and minutes) ---------------
+
+
+@pytest.mark.parametrize(
+    ("phrase", "day"),
+    [
+        ("12/03", date(2026, 3, 12)),
+        ("12.03", date(2026, 3, 12)),
+        ("12-03", date(2026, 3, 12)),
+        ("12.03.2026", date(2026, 3, 12)),
+        ("12/03/2026", date(2026, 3, 12)),
+        ("3/3", date(2026, 3, 3)),
+    ],
+)
+def test_T_P8_03_numeric_dates_are_day_first(phrase: str, day: date) -> None:
+    found = resolve_range(phrase, None, NOW, TZ)
+    assert found == (local(day, 0), local(day + timedelta(days=1), 0))
+
+
+@pytest.mark.parametrize(
+    ("phrase", "day", "hh", "mm"),
+    [
+        ("3/3 10:30", date(2026, 3, 3), 10, 30),
+        ("12.03 la 10:30", date(2026, 3, 12), 10, 30),
+        ("12.03.2026 ora 9.15", date(2026, 3, 12), 9, 15),
+        ("12 at 10:30", date(2026, 3, 12), 10, 30),
+        ("tomorrow at 9:30", date(2026, 3, 3), 9, 30),
+        ("mâine la 10 și 30", date(2026, 3, 3), 10, 30),
+        ("marți ora 11 si 30 de minute", date(2026, 3, 3), 11, 30),
+        ("Tuesday 10h30", date(2026, 3, 3), 10, 30),
+        ("tuesday at 2:30 pm", date(2026, 3, 3), 14, 30),
+        ("marți la 14", date(2026, 3, 3), 14, 0),
+        ("pe 5 martie la 10:00", date(2026, 3, 5), 10, 0),
+    ],
+)
+def test_T_P8_03_a_clock_time_gives_the_wanted_start_on_that_day(
+    phrase: str, day: date, hh: int, mm: int
+) -> None:
+    found = resolve_wanted(phrase, None, None, NOW, TZ)
+    assert found is not None
+    assert (found.start, found.end) == (local(day, 0), local(day + timedelta(days=1), 0))
+    assert found.at == datetime.combine(day, time(hh, mm), TZ)
+
+
+def test_T_P8_03_a_number_after_la_before_a_month_is_the_day_not_the_hour() -> None:
+    found = resolve_wanted("la 5 martie", None, None, NOW, TZ)
+    assert found is not None
+    assert (found.start, found.at) == (local(date(2026, 3, 5), 0), None)
+
+
+def test_T_P8_03_time_given_separately_by_the_model() -> None:
+    found = resolve_wanted("marți", None, "10:30", NOW, TZ)
+    assert found is not None
+    assert found.at == local(date(2026, 3, 3), 10).replace(minute=30)
+
+
+def test_T_P8_03_time_alone_is_on_the_given_day_else_today() -> None:
+    on_day = resolve_wanted(None, None, "10:30", NOW, TZ, day=date(2026, 3, 3))
+    assert on_day is not None
+    assert on_day.at == datetime.combine(date(2026, 3, 3), time(10, 30), TZ)
+    today = resolve_wanted("la 15:00", None, None, NOW, TZ)
+    assert today is not None
+    assert today.at == datetime.combine(date(2026, 3, 2), time(15), TZ)
+
+
+def test_T_P8_03_evening_hour_without_pm_is_read_in_the_evening() -> None:
+    found = resolve_wanted("vineri seara la 7", None, None, NOW, TZ)
+    assert found is not None
+    assert found.at == datetime.combine(date(2026, 3, 6), time(19), TZ)
+
+
+def test_T_P8_03_midnight_am_and_an_impossible_time() -> None:
+    midnight = resolve_wanted("tuesday 12 am", None, None, NOW, TZ)
+    assert midnight is not None
+    assert midnight.at == local(date(2026, 3, 3), 0)
+    impossible = resolve_wanted("tuesday 25:70", None, None, NOW, TZ)
+    assert impossible is not None
+    assert (impossible.start, impossible.at) == (local(date(2026, 3, 3), 0), None)

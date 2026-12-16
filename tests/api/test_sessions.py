@@ -685,3 +685,75 @@ async def test_T_P8_14_model_inputs_never_contain_codes_or_sensitive_values(
         for secret in (CNP, "482913"):
             assert secret not in prompt.system
             assert secret not in prompt.user
+
+
+# --- T-P8-05: the client types the day and the time instead of picking a slot ---------------
+
+NEXT_TUESDAY = TUESDAY + timedelta(days=7)
+
+
+async def test_T_P8_05_typed_day_and_time_after_choosing_a_resource_holds_that_slot(
+    chat: Chat, desk: Desk
+) -> None:
+    await desk.resource("Dr. Ionescu")
+    await chat.start(language="en")
+    await chat.say("cardio", understood(service_text="cardio"))
+    listed = await chat.pick(f"resource:{desk.resource_id}")
+    assert listed["slots"]
+
+    summary = await chat.say("10.03 at 10:30", understood(date_phrase="10.03 at 10:30"))
+    assert summary["summary"] is not None, text_of(summary)
+    assert utc(summary["summary"]["start"]) == local(NEXT_TUESDAY, 10, 30)
+    assert summary["summary"]["resource"] == "Dr. Popescu"
+    assert reply_ids(summary) == ["confirm", "change"]
+    (hold,) = await _appointments(desk)
+    assert (hold.status, hold.resource_id) == ("held", desk.resource_id)
+    done = await chat.pick("confirm")
+    assert done["appointment"]["status"] == "booked"
+
+
+async def test_T_P8_05_typed_time_from_the_model_with_a_named_resource(
+    chat: Chat, desk: Desk
+) -> None:
+    await desk.resource("Dr. Ionescu")
+    await chat.start(language="en")
+    summary = await chat.say(
+        "cardio with Popescu on 10/03 at 11:00",
+        understood(
+            service_text="cardio", resource_text="Popescu", date_phrase="10/03", time="11:00"
+        ),
+    )
+    assert summary["summary"] is not None, text_of(summary)
+    assert utc(summary["summary"]["start"]) == local(NEXT_TUESDAY, 11)
+
+
+async def test_T_P8_05_typed_time_that_is_taken_shows_the_nearest_times(
+    chat: Chat, desk: Desk
+) -> None:
+    await desk.booked(local(TUESDAY, 10, 30))
+    await chat.start(language="en")
+    await chat.say("cardio", understood(service_text="cardio"))
+    asked = await chat.say("tuesday 10:30", understood(date_phrase="tuesday 10:30"))
+    assert asked["summary"] is None
+    starts = [utc(s["start"]) for s in asked["slots"]]
+    assert local(TUESDAY, 10, 30) not in starts
+    assert {local(TUESDAY, 10), local(TUESDAY, 11)} <= set(starts)
+    assert [a.status for a in await _appointments(desk)] == ["booked"]  # nothing held
+
+
+async def test_T_P8_05_change_after_a_typed_time_lists_the_slots_again(
+    chat: Chat, desk: Desk
+) -> None:
+    await chat.start(language="en")
+    await chat.say("cardio", understood(service_text="cardio"))
+    await chat.say("3/3 9:30", understood(date_phrase="3/3 9:30"))
+    again = await chat.pick("change")
+    assert again["summary"] is None
+    assert utc(again["slots"][0]["start"]) == local(TUESDAY, 9)
+
+
+async def test_T_P8_05_day_first_numeric_date_finds_that_day(chat: Chat, desk: Desk) -> None:
+    await chat.start(language="en")
+    found = await chat.say("cardio 10/03", understood(service_text="cardio", date_phrase="10/03"))
+    assert "waitlist:join" not in reply_ids(found)
+    assert utc(found["slots"][0]["start"]) == local(NEXT_TUESDAY, 9)

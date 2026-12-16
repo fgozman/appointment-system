@@ -27,8 +27,11 @@ SYSTEM = """You read one message a client sent to a company that takes appointme
 Extract, without inventing anything:
 - intent: book, cancel, reschedule, question, reminder_reply or other;
 - service_text / resource_text: the service or person/resource the client names, as written;
-- date_phrase: the day as written (e.g. "mâine", "next Friday"), without the part of day;
+- date_phrase: the day as written (e.g. "mâine", "next Friday", "12.03"), without the part
+  of day or the clock time;
 - part_of_day: morning, afternoon or evening if said;
+- time: the clock time if said, as HH:MM on a 24-hour clock (e.g. "la 2 și jumătate
+  după-amiaza" → "14:30");
 - party_size: number of people if said;
 - booking_fields: values for these keys if given: {fields};
 - reference_code: an appointment reference like APT-XXXXXX;
@@ -46,6 +49,7 @@ class Understanding(BaseModel):
     resource_text: str | None = None
     date_phrase: str | None = None
     part_of_day: Literal["morning", "afternoon", "evening"] | None = None
+    time: Annotated[str, Field(pattern=r"^([01]?\d|2[0-3]):[0-5]\d$")] | None = None
     party_size: Annotated[int, Field(ge=1, le=1000)] | None = None
     booking_fields: dict[str, str] = Field(default_factory=dict)
     reference_code: str | None = None

@@ -49,6 +49,7 @@ class State(TypedDict, total=False):
     resource_chosen: bool
     range_from: str | None
     range_to: str | None
+    wanted_start: str | None  # a clock time the client typed: that slot is held directly
     party_size: int | None
     booking_data: dict[str, Any]
     sensitive_keys: list[str]  # booking fields never shown to a model
